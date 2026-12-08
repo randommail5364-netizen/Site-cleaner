@@ -1,0 +1,487 @@
+// ==UserScript==
+// @name         IdolFap - Hide Creators
+// @namespace    local.idolfap.hidecreators
+// @version      1.14
+// @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
+// @match        https://idolfap.com/*
+// @match        https://*.idolfap.com/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @updateURL    https://raw.githubusercontent.com/randommail5364-netizen/Site-cleaner/main/idolfap-hide-creators.user.js
+// @downloadURL  https://raw.githubusercontent.com/randommail5364-netizen/Site-cleaner/main/idolfap-hide-creators.user.js
+// @run-at       document-idle
+// ==/UserScript==
+
+// !! DO NOT CHANGE @name OR @namespace. Tampermonkey stores your saved lists per
+// !! script name, so renaming this script makes it forget everything.
+
+(function () {
+  'use strict';
+  const VERSION = '1.14';
+
+  // ---- Warn if another copy of this script is installed ----
+  // Two copies (e.g. an old renamed one) both run on the page and fight over the
+  // same lists, which looks like blocks randomly appearing and disappearing.
+  function banner(msg) {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#b00;color:#fff;' +
+      'padding:8px 12px;font:14px sans-serif;text-align:center;cursor:pointer';
+    d.textContent = msg + '  (click to dismiss)';
+    d.onclick = () => d.remove();
+    document.body.appendChild(d);
+  }
+  const root = document.documentElement;
+  if (root.dataset.ifhcVersion) {
+    banner(`IdolFap script: two copies are installed (v${root.dataset.ifhcVersion} and v${VERSION}). ` +
+      'Open the Tampermonkey dashboard and delete or disable the older one.');
+    return;
+  }
+  root.dataset.ifhcVersion = VERSION;
+  // copies older than this one don't tag their buttons with data-v
+  setTimeout(() => {
+    if (document.querySelector('.ifhc-btn:not([data-v])')) {
+      banner('IdolFap script: an OLDER copy is also installed. ' +
+        'Open the Tampermonkey dashboard and delete or disable the older one.');
+    }
+  }, 3000);
+
+  // ---- Storage: Tampermonkey storage + a copy in the site's own localStorage ----
+  // localStorage is shared by every copy/version of the script and survives deleting,
+  // reinstalling or renaming it. On load the two copies are merged (lists are unioned),
+  // then both are brought back in sync.
+  const BK = 'ifhc_';
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const store = {
+    get(k, d) {
+      const gm = GM_getValue(k);
+      let ls;
+      try { const raw = localStorage.getItem(BK + k); if (raw !== null) ls = JSON.parse(raw); } catch (e) {}
+      let v;
+      if (Array.isArray(gm) || Array.isArray(ls)) {
+        v = [...new Set([...(Array.isArray(gm) ? gm : []), ...(Array.isArray(ls) ? ls : [])])];
+      } else {
+        v = ls !== undefined ? ls : gm;
+      }
+      if (v !== undefined) {
+        if (!same(gm, v)) GM_setValue(k, v);
+        try { if (!same(ls, v)) localStorage.setItem(BK + k, JSON.stringify(v)); } catch (e) {}
+      }
+      return v === undefined ? d : v;
+    },
+    set(k, v) {
+      GM_setValue(k, v);
+      try { localStorage.setItem(BK + k, JSON.stringify(v)); } catch (e) {}
+    },
+  };
+
+  // Ignore case, spaces, underscores, dashes: "Nocturne Art" == "nocturne_art"
+  const norm = s => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+  // Two block lists that work the same way. Storage keys must never change.
+  const KINDS = {
+    creator: { key: 'blockedCreators', re: /\/creator\/([^/?#]+)/i, plural: 'creators', example: 'Svyn' },
+    idol:    { key: 'blockedIdols',    re: /\/idols\/([^/?#]+)/i,   plural: 'idols',    example: 'Karina' },
+  };
+  for (const k of Object.values(KINDS)) k.set = new Set(store.get(k.key, []).map(norm));
+  const saveKind = k => store.set(k.key, [...k.set]);
+
+  let hidePhotos = store.get('hidePhotos', true);
+  let hideSeen = store.get('hideSeen', true);
+  // video prefetch: 'off' | 'wifi' (only when the browser says it's on Wi-Fi) | 'always'
+  let prefetchMode = store.get('prefetchMode', store.get('prefetchVideos', true) === false ? 'off' : 'wifi');
+
+  // Group tags (ITZY, TWICE, MEDIA...) are learned from the posts: the first idol tag
+  // on a post that lists several idols is a group. See idol rule in apply().
+  const groupSet = new Set(store.get('idolGroups', []).map(norm));
+
+  // ---- Seen posts ----
+  // Posts clicked in earlier visits get hidden; posts clicked right now are only
+  // remembered (so nothing vanishes right after you click) and hide on your next visit.
+  const seenStored = new Set(store.get('seenIds', []).map(String));
+  const seenBefore = new Set(seenStored);
+  let resetting = false;
+  const saveSeen = () => {
+    // merge with whatever other tabs saved so tabs don't overwrite each other
+    if (!resetting) for (const id of store.get('seenIds', [])) seenStored.add(String(id));
+    store.set('seenIds', [...seenStored]);
+  };
+  addEventListener('pagehide', saveSeen);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveSeen(); });
+
+  // A post counts as seen when you click it (also middle/ctrl-click), or open its page.
+  const markSeen = id => { if (id && !seenStored.has(id)) { seenStored.add(id); saveSeen(); } };
+  const onClick = e => {
+    const a = e.target.closest?.('article.post a[href*="/post/"]');
+    if (a) markSeen(a.closest('article.post').dataset.id);
+  };
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('auxclick', onClick, true);
+  const here = location.pathname.match(/^\/post\/(\d+)/);
+  if (here) markSeen(here[1]);
+
+  // ---- Styles + block buttons ----
+  const style = document.createElement('style');
+  style.textContent = `
+    .ifhc-hidden { display: none !important; }
+    /* tag + its block button stay together on one line */
+    .ifhc-group { display: inline-flex; align-items: center; white-space: nowrap; }
+    .ifhc-group > a { margin-right: 2px !important; }
+    .ifhc-btn { cursor: pointer; margin: 4px 6px 4px 0; padding: 0 5px; border-radius: 4px;
+      color: #fff; font-size: 12px; line-height: 18px; display: inline-block; border: 0; }
+    .ifhc-creator { background: rgba(0,0,0,.7); }
+    .ifhc-creator:hover { background: #c00; }
+    .ifhc-idol { background: rgba(110,50,170,.85); }
+    .ifhc-idol:hover { background: #c0c; }
+    /* phones/tablets: fingertip-sized buttons */
+    @media (pointer: coarse) {
+      .ifhc-btn { min-width: 42px; height: 36px; padding: 0 8px; font-size: 20px; line-height: 1;
+        border-radius: 10px; margin: 4px 10px 4px 4px; }
+      .ifhc-group > a { margin-right: 4px !important; }
+    }
+  `;
+  document.head.appendChild(style);
+
+  const ICONS = { creator: '🚫', idol: '🙈' };   // different graphic per type
+  function addBlockButton(link, kind, slug) {
+    if (link.parentElement?.classList.contains('ifhc-group')) return;
+    const group = document.createElement('span');
+    group.className = 'ifhc-group';
+    const b = document.createElement('button');
+    b.className = `ifhc-btn ifhc-${kind}`;
+    b.dataset.v = VERSION;
+    b.textContent = ICONS[kind];
+    b.title = `Hide all posts by this ${kind} (${link.textContent.trim()})`;
+    b.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();
+      KINDS[kind].set.add(slug); saveKind(KINDS[kind]); refilter();
+    });
+    link.before(group);
+    group.append(link, b);
+  }
+
+  // For a tag link, which list does it belong to, and what names identify it?
+  // A name matches either the URL slug or the visible text, so typing "Yuna"
+  // works even when the URL slug is "itzy-yuna".
+  function describe(a) {
+    const href = a.getAttribute('href') || '';
+    for (const [kind, k] of Object.entries(KINDS)) {
+      const m = href.match(k.re);
+      if (m) {
+        const slug = norm(decodeURIComponent(m[1]));
+        return { kind, slug, names: [slug, norm(a.textContent)] };
+      }
+    }
+    return null;
+  }
+  const isBlocked = d => d.names.some(n => KINDS[d.kind].set.has(n));
+  const TAG_SELECTOR = 'a[href*="/creator/"], a[href*="/idols/"]';
+
+  // ---- Filtering ----
+  // Each post is examined once and stamped with data-ifhc = "rules version". Only posts
+  // without the current stamp are processed, so scrolling through hundreds of posts stays
+  // fast. Changing any list/setting bumps the version, which re-checks every post once.
+  let rules = 1;
+  const parsedCache = new WeakMap();
+  function parsed(post) {
+    let p = parsedCache.get(post);
+    if (!p) {
+      const tags = [];
+      for (const a of post.querySelectorAll(TAG_SELECTOR)) {
+        const d = describe(a);
+        if (d && d.slug) tags.push({ a, d });
+      }
+      p = { tags, hasVideo: !!post.querySelector('.post-details-set .icon-video') };
+      parsedCache.set(post, p);
+    }
+    return p;
+  }
+
+  function evaluate(post) {
+    const { tags, hasVideo } = parsed(post);
+    let hide = false;
+    const idols = [];
+    for (const { a, d } of tags) {
+      const blocked = isBlocked(d);
+      if (!blocked) addBlockButton(a, d.kind, d.slug);
+      // A blocked creator hides the post.
+      if (d.kind === 'creator') { if (blocked) hide = true; }
+      else idols.push({ d, blocked });
+    }
+    // Idols: hide only if ALL of the post's idols are blocked, so blocking one
+    // person keeps posts that also feature someone you still want to see.
+    // Group tags are judged separately from members, so a post is hidden when
+    // every member is blocked, or every group tag is blocked.
+    if (idols.length) {
+      const members = idols.filter(i => !groupSet.has(i.d.slug));
+      const groups = idols.filter(i => groupSet.has(i.d.slug));
+      const all = list => list.length > 0 && list.every(i => i.blocked);
+      if (all(members) || all(groups)) hide = true;
+    }
+    // Video posts carry an <i class="icon-video">; photo sets use icon-picture,
+    // single photos have no icon. So "no video icon" = photo-only.
+    if (hidePhotos && !hasVideo) hide = true;
+    if (hideSeen && seenBefore.has(post.dataset.id)) hide = true;
+    (post.closest('.item') || post).classList.toggle('ifhc-hidden', hide);
+    post.dataset.ifhc = rules;
+    if (viewObserver && hasVideo) { hide ? viewObserver.unobserve(post) : viewObserver.observe(post); }
+  }
+
+  function apply() {
+    for (;;) {
+      const todo = document.querySelectorAll(`article.post:not([data-ifhc="${rules}"])`);
+      if (!todo.length) return;
+      // learn group tags from the new posts first; a new group changes earlier verdicts
+      let learned = false;
+      for (const post of todo) {
+        const idols = parsed(post).tags.filter(t => t.d.kind === 'idol');
+        if (idols.length >= 2 && !groupSet.has(idols[0].d.slug)) { groupSet.add(idols[0].d.slug); learned = true; }
+      }
+      if (learned) { store.set('idolGroups', [...groupSet]); rules++; continue; }
+      for (const post of todo) evaluate(post);
+      return;
+    }
+  }
+  // call after any list/setting change: re-checks every post once
+  function refilter() { rules++; apply(); }
+
+  // ---- Video prefetch: warm the browser cache before you open a video ----
+  // A video post otherwise needs 4-5 separate requests before the first frame appears
+  // (the site's player restarts loading the file). Downloading the file in the background
+  // means it opens from cache. Videos are cacheable for years.
+  //  - mouse: when you rest the pointer on a video card
+  //  - touch: when a video card has been mostly on screen for a moment
+  const touchDevice = matchMedia('(hover: none)').matches;
+  const PREFETCH_DWELL_MS = touchDevice ? 700 : 150;
+  const PREFETCH_MAX_MB = touchDevice ? 30 : 60;          // skip videos bigger than this
+  const PREFETCH_SESSION_MB = touchDevice ? 150 : 400;    // stop after this much per page visit
+  const PREFETCH_PARALLEL = touchDevice ? 1 : 2;
+  const prefetched = new Set();
+  let prefetchedMB = 0, prefetchActive = 0;
+
+  // Is prefetching allowed right now? Never with the browser's data saver on. In 'wifi'
+  // mode the browser has to say it's on Wi-Fi/ethernet (Chrome-based browsers do);
+  // when it won't say (e.g. Firefox), desktops are allowed but phones are not -
+  // choose 'always' from the menu if you are on Wi-Fi/unlimited data.
+  function connectionLabel() {
+    const c = navigator.connection;
+    return c ? (c.type || c.effectiveType || 'unknown') : 'unknown';
+  }
+  function allowPrefetch() {
+    if (prefetchMode === 'off' || navigator.connection?.saveData) return false;
+    if (prefetchMode === 'always') return true;
+    const type = navigator.connection?.type;
+    if (type) return type === 'wifi' || type === 'ethernet';
+    return !touchDevice;
+  }
+
+  async function prefetchVideo(postId) {
+    if (!allowPrefetch() || prefetched.has(postId) || prefetchActive >= PREFETCH_PARALLEL || prefetchedMB >= PREFETCH_SESSION_MB) return;
+    prefetched.add(postId);
+    prefetchActive++;
+    try {
+      // the video file's address is on the post page (it can't be reliably guessed from the card)
+      const html = await (await fetch(`/post/${postId}/`, { credentials: 'same-origin' })).text();
+      const m = html.match(/<video[\s\S]*?<source[^>]*\ssrc="([^"]+\.mp4[^"]*)"/i);
+      if (!m) return;
+      const ctl = new AbortController();
+      const r = await fetch(new URL(m[1], location.origin).href, { signal: ctl.signal, priority: 'low' });
+      const mb = (+r.headers.get('content-length') || 0) / 1048576;
+      if (!r.ok || mb > PREFETCH_MAX_MB) { ctl.abort(); return; }
+      const reader = r.body.getReader();
+      while (!(await reader.read()).done) { /* just let it land in the cache */ }
+      prefetchedMB += mb;
+    } catch (e) { prefetched.delete(postId); }
+    finally { prefetchActive--; }
+  }
+
+  let viewObserver = null;   // phones: watches video cards
+  if (touchDevice) {
+    const dwell = new Map();
+    viewObserver = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        const post = e.target;
+        clearTimeout(dwell.get(post));
+        if (e.isIntersecting) dwell.set(post, setTimeout(() => prefetchVideo(post.dataset.id), PREFETCH_DWELL_MS));
+        else dwell.delete(post);
+      }
+    }, { threshold: 0.5 });
+  } else {
+    let hoverPost = null, hoverTimer;
+    document.addEventListener('mouseover', e => {
+      const post = e.target.closest?.('article.post') || null;
+      if (post === hoverPost) return;
+      clearTimeout(hoverTimer);
+      hoverPost = post;
+      if (post && post.querySelector('.post-details-set .icon-video')) {
+        hoverTimer = setTimeout(() => prefetchVideo(post.dataset.id), PREFETCH_DWELL_MS);
+      }
+    }, { passive: true });
+  }
+
+  // ---- Menu ----
+  GM_registerMenuCommand('Show status / version', () => {
+    alert(`IdolFap script v${VERSION}\n\nHidden creators: ${KINDS.creator.set.size}\nHidden idols: ${KINDS.idol.set.size}` +
+      `\nSeen posts remembered: ${seenStored.size}\nKnown group tags: ${groupSet.size}\n` +
+      `Photo-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
+  });
+  GM_registerMenuCommand('Video prefetch: cycle Off / Wi-Fi only / Always', () => {
+    prefetchMode = { off: 'wifi', wifi: 'always', always: 'off' }[prefetchMode] || 'wifi';
+    store.set('prefetchMode', prefetchMode);
+    alert(`Video prefetch: ${prefetchMode.toUpperCase()}\n\n` +
+      'Off = never\nWi-Fi only = only when the browser reports Wi-Fi (Firefox cannot tell, so on a phone use Always when on Wi-Fi)\n' +
+      `Always = whenever the browser's data saver is off\n\nDetected connection: ${connectionLabel()}`);
+  });
+  GM_registerMenuCommand('Toggle hiding photo-only posts', () => {
+    hidePhotos = !hidePhotos; store.set('hidePhotos', hidePhotos);
+    alert('Photo-only posts are now ' + (hidePhotos ? 'HIDDEN' : 'SHOWN'));
+    refilter();
+  });
+  GM_registerMenuCommand('Toggle hiding already-seen posts', () => {
+    hideSeen = !hideSeen; store.set('hideSeen', hideSeen);
+    alert('Posts from earlier visits are now ' + (hideSeen ? 'HIDDEN' : 'SHOWN') + ` (${seenStored.size} remembered)`);
+    refilter();
+  });
+  GM_registerMenuCommand('Mark everything loaded so far as seen', () => {
+    document.querySelectorAll('article.post').forEach(a => { seenStored.add(a.dataset.id); seenBefore.add(a.dataset.id); });
+    saveSeen(); refilter();
+  });
+  GM_registerMenuCommand('Reset seen history', () => {
+    if (confirm(`Forget all ${seenStored.size} seen posts?`)) {
+      resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
+    }
+  });
+  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode'];
+  GM_registerMenuCommand('Export settings (backup)…', () => {
+    const data = {};
+    for (const k of SETTING_KEYS) data[k] = store.get(k, null);
+    prompt('Copy this text (Ctrl+A, Ctrl+C) and keep it somewhere safe:', JSON.stringify(data));
+  });
+  GM_registerMenuCommand('Import settings (restore backup)…', () => {
+    const txt = prompt('Paste your exported settings here:');
+    if (!txt) return;
+    try {
+      const data = JSON.parse(txt);
+      for (const k of SETTING_KEYS) if (data[k] != null) store.set(k, data[k]);
+      alert('Settings restored. The page will reload.');
+      location.reload();
+    } catch (e) { alert('That text is not valid exported settings.'); }
+  });
+  GM_registerMenuCommand('Edit known group tags (advanced)…', () => {
+    const n = prompt('Idol tags treated as GROUPS (e.g. itzy, twice), comma separated:', [...groupSet].join(', '));
+    if (n !== null) {
+      groupSet.clear(); n.split(',').map(norm).filter(Boolean).forEach(g => groupSet.add(g));
+      store.set('idolGroups', [...groupSet]); refilter();
+    }
+  });
+  for (const [kind, k] of Object.entries(KINDS)) {
+    GM_registerMenuCommand(`Hide a ${kind}…`, () => {
+      const n = prompt(`Name of the ${kind} to hide (e.g. ${k.example}):`);
+      if (n && norm(n)) { k.set.add(norm(n)); saveKind(k); refilter(); }
+    });
+    GM_registerMenuCommand(`Hidden ${k.plural} list / unhide…`, () => {
+      const cur = [...k.set].join(', ') || '(none)';
+      const n = prompt(`Hidden ${k.plural}: ${cur}\n\nType a name to UNHIDE (blank = cancel):`);
+      if (n && k.set.delete(norm(n))) { saveKind(k); refilter(); }
+    });
+    GM_registerMenuCommand(`Edit all hidden ${k.plural} (comma separated)…`, () => {
+      const n = prompt(`Hidden ${k.plural}, comma separated:`, [...k.set].join(', '));
+      if (n !== null) { k.set = new Set(n.split(',').map(norm).filter(Boolean)); saveKind(k); refilter(); }
+    });
+  }
+
+  // ---- Infinite scroll: append following pages to this one ----
+  const MAX_PER_BURST = 10;   // pages fetched in a row before waiting for more scrolling
+  const MAX_SKIP = 300;       // max all-hidden pages skipped in one go
+  const PRELOAD_PX = 1500;    // start loading this far before the bottom
+  const grid = document.querySelector('main .grid');
+  const activeLink = document.querySelector('.pagination .page-item.active .page-link');
+  let nextPage = activeLink ? parseInt(activeLink.textContent, 10) + 1 : NaN;
+  let lastPage = Math.max(0, ...[...document.querySelectorAll('.pagination .page-link')]
+    .map(a => +((a.getAttribute('href') || '').match(/page\/(\d+)/) || [])[1] || 0));
+  const hrefTemplate = [...document.querySelectorAll('.pagination .page-link')]
+    .map(a => a.getAttribute('href') || '').find(h => /page\/\d+/.test(h));
+  const pageUrl = n => hrefTemplate.replace(/page\/\d+/, 'page/' + n);
+  let loading = false, done = !grid || !hrefTemplate || isNaN(nextPage);
+  let sentinel, failures = 0;
+
+  // Pages are fetched a few ahead in parallel, but always added in order.
+  const PREFETCH = 3;
+  const inflight = new Map();   // page number -> Promise of its .item elements (or null on error)
+  function fetchPage(n) {
+    if (!inflight.has(n)) {
+      inflight.set(n, fetch(pageUrl(n), { credentials: 'same-origin' })
+        .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
+        .then(t => [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')])
+        .catch(e => { console.warn('[IdolFap] load failed', e); return null; }));
+    }
+    return inflight.get(n);
+  }
+
+  async function loadNext() {
+    loading = true;
+    try {
+      const n = nextPage;
+      const request = fetchPage(n);
+      for (let i = 1; i <= PREFETCH; i++) if (!lastPage || n + i <= lastPage) fetchPage(n + i);
+      const items = await request;
+      inflight.delete(n);
+      if (items === null) { if (++failures >= 3) done = true; return 0; }
+      failures = 0;
+      if (!items.length) { done = true; return 0; }
+      const added = [];
+      const have = new Set([...grid.querySelectorAll('article.post')].map(a => a.dataset.id));
+      for (const it of items) {
+        const id = it.querySelector('article.post')?.dataset.id;
+        if (have.has(id)) continue;
+        const node = document.importNode(it, true);
+        grid.appendChild(node);
+        added.push(node);
+      }
+      nextPage++;
+      if (lastPage && nextPage > lastPage) done = true;
+      apply();   // filter first, so hidden posts never load their thumbnails
+      const visible = added.filter(x => !x.classList.contains('ifhc-hidden'));
+      visible.forEach(x => x.querySelectorAll('img.lazy[data-src]').forEach(img => {
+        img.src = img.dataset.src; img.classList.remove('lazy');
+      }));
+      return visible.length;
+    } finally { loading = false; }
+  }
+
+  // Keep loading until there is PRELOAD_PX of content below the screen. Only one loop
+  // runs at a time. Pages made up only of hidden posts don't count toward the burst
+  // limit, so it can chew through already-seen pages (capped for safety).
+  const near = () => sentinel.getBoundingClientRect().top <= innerHeight + PRELOAD_PX;
+  let running = false;
+  async function maybeLoad() {
+    if (running || done) return;
+    running = true;
+    let shown = 0, tries = 0;
+    try {
+      while (!done && near() && shown < MAX_PER_BURST && tries++ < MAX_SKIP) {
+        const visible = await loadNext();
+        if (visible) { shown++; await new Promise(r => requestAnimationFrame(r)); }
+      }
+    } finally { running = false; }
+    // burst finished but the bottom is still close (page still short): carry on shortly,
+    // otherwise nothing would restart loading if you're already at the bottom
+    if (!done && shown >= MAX_PER_BURST && near()) setTimeout(maybeLoad, 300);
+  }
+
+  if (!done) {
+    sentinel = document.createElement('div');
+    grid.after(sentinel);
+    // the numbered pagination is no longer needed
+    document.querySelector('.page-pagination')?.style.setProperty('display', 'none');
+    addEventListener('scroll', maybeLoad, { passive: true });
+    addEventListener('resize', maybeLoad);
+  }
+
+  apply();
+  maybeLoad();
+  // Re-apply filters when posts are added to the page
+  let t;
+  new MutationObserver(() => { clearTimeout(t); t = setTimeout(apply, 100); })
+    .observe(document.body, { childList: true, subtree: true });
+})();
