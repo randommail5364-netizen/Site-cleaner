@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.14
+// @version      1.15
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.14';
+  const VERSION = '1.15';
 
   // ---- Warn if another copy of this script is installed ----
   // Two copies (e.g. an old renamed one) both run on the page and fight over the
@@ -120,6 +120,13 @@
   const here = location.pathname.match(/^\/post\/(\d+)/);
   if (here) markSeen(here[1]);
 
+  // ---- Individually hidden posts (the 🗑 button on each card) ----
+  const hiddenPosts = new Set(store.get('hiddenPosts', []).map(String));
+  const saveHiddenPosts = () => {
+    for (const id of store.get('hiddenPosts', [])) hiddenPosts.add(String(id));   // merge other tabs
+    store.set('hiddenPosts', [...hiddenPosts]);
+  };
+
   // ---- Styles + block buttons ----
   const style = document.createElement('style');
   style.textContent = `
@@ -133,16 +140,37 @@
     .ifhc-creator:hover { background: #c00; }
     .ifhc-idol { background: rgba(110,50,170,.85); }
     .ifhc-idol:hover { background: #c0c; }
+    /* per-post hide button: bottom right of the picture, just above the title bar */
+    .ifhc-x { position: absolute; right: 8px; bottom: 52px; z-index: 3; width: 34px; height: 34px; padding: 0;
+      border: 0; border-radius: 8px; background: rgba(0,0,0,.65); color: #fff; font-size: 17px; line-height: 34px;
+      text-align: center; cursor: pointer; }
+    .ifhc-x:hover { background: #c00; }
     /* phones/tablets: fingertip-sized buttons */
     @media (pointer: coarse) {
       .ifhc-btn { min-width: 42px; height: 36px; padding: 0 8px; font-size: 20px; line-height: 1;
         border-radius: 10px; margin: 4px 10px 4px 4px; }
       .ifhc-group > a { margin-right: 4px !important; }
+      .ifhc-x { width: 44px; height: 44px; line-height: 44px; font-size: 22px; border-radius: 10px; }
     }
   `;
   document.head.appendChild(style);
 
   const ICONS = { creator: '🚫', idol: '🙈' };   // different graphic per type
+  function addHideButton(post) {
+    const wrap = post.querySelector('.post-image-wrapper');
+    if (!wrap || wrap.querySelector('.ifhc-x')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ifhc-x';
+    b.dataset.v = VERSION;
+    b.textContent = '🗑';
+    b.title = 'Hide this post';
+    b.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();
+      hiddenPosts.add(String(post.dataset.id)); saveHiddenPosts(); refilter();
+    });
+    wrap.appendChild(b);
+  }
   function addBlockButton(link, kind, slug) {
     if (link.parentElement?.classList.contains('ifhc-group')) return;
     const group = document.createElement('span');
@@ -222,6 +250,8 @@
     // single photos have no icon. So "no video icon" = photo-only.
     if (hidePhotos && !hasVideo) hide = true;
     if (hideSeen && seenBefore.has(post.dataset.id)) hide = true;
+    if (hiddenPosts.has(post.dataset.id)) hide = true;
+    if (!hide) addHideButton(post);
     (post.closest('.item') || post).classList.toggle('ifhc-hidden', hide);
     post.dataset.ifhc = rules;
     if (viewObserver && hasVideo) { hide ? viewObserver.unobserve(post) : viewObserver.observe(post); }
@@ -322,7 +352,7 @@
   // ---- Menu ----
   GM_registerMenuCommand('Show status / version', () => {
     alert(`IdolFap script v${VERSION}\n\nHidden creators: ${KINDS.creator.set.size}\nHidden idols: ${KINDS.idol.set.size}` +
-      `\nSeen posts remembered: ${seenStored.size}\nKnown group tags: ${groupSet.size}\n` +
+      `\nSingle posts hidden: ${hiddenPosts.size}\nSeen posts remembered: ${seenStored.size}\nKnown group tags: ${groupSet.size}\n` +
       `Photo-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
   });
   GM_registerMenuCommand('Video prefetch: cycle Off / Wi-Fi only / Always', () => {
@@ -331,6 +361,12 @@
     alert(`Video prefetch: ${prefetchMode.toUpperCase()}\n\n` +
       'Off = never\nWi-Fi only = only when the browser reports Wi-Fi (Firefox cannot tell, so on a phone use Always when on Wi-Fi)\n' +
       `Always = whenever the browser's data saver is off\n\nDetected connection: ${connectionLabel()}`);
+  });
+  GM_registerMenuCommand('Hidden single posts: show count / unhide all', () => {
+    if (!hiddenPosts.size) { alert('You have not hidden any single posts.'); return; }
+    if (confirm(`${hiddenPosts.size} single posts are hidden with the 🗑 button.\n\nUnhide ALL of them?`)) {
+      hiddenPosts.clear(); store.set('hiddenPosts', []); refilter();
+    }
   });
   GM_registerMenuCommand('Toggle hiding photo-only posts', () => {
     hidePhotos = !hidePhotos; store.set('hidePhotos', hidePhotos);
@@ -351,7 +387,7 @@
       resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
     }
   });
-  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode'];
+  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts'];
   GM_registerMenuCommand('Export settings (backup)…', () => {
     const data = {};
     for (const k of SETTING_KEYS) data[k] = store.get(k, null);
