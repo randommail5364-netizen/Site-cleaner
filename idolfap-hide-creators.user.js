@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.18
+// @version      1.21
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.18';
+  const VERSION = '1.21';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -88,6 +88,14 @@
   for (const k of Object.values(KINDS)) k.set = new Set(store.get(k.key, []).map(norm));
   const saveKind = k => store.set(k.key, [...k.set]);
 
+  // Posts whose title contains one of these words are hidden (matches words that START with it,
+  // so "dance" hides "Dance", "dances" but not "abundance").
+  let titleWords = new Set(store.get('blockedWords', ['dance', 'dancing', 'dancer']).map(w => String(w).toLowerCase().trim()).filter(Boolean));
+  const saveWords = () => store.set('blockedWords', [...titleWords]);
+  const titleHit = title => { for (const w of titleWords) {
+    let i = title.indexOf(w);
+    while (i !== -1) { if (i === 0 || !/[\p{L}\p{N}]/u.test(title[i - 1])) return true; i = title.indexOf(w, i + 1); }
+  } return false; };
   let hidePhotos = store.get('hidePhotos', true);
   let hideSeen = store.get('hideSeen', true);
   // video prefetch: 'off' | 'wifi' (only when the browser says it's on Wi-Fi) | 'always'
@@ -102,6 +110,12 @@
   // remembered (so nothing vanishes right after you click) and hide on your next visit.
   const seenStored = new Set(store.get('seenIds', []).map(String));
   const seenBefore = new Set(seenStored);
+  // Posts you opened during this browsing session (this tab) stay visible when you come back,
+  // even though the page reloads; they hide in a later session. Kept in sessionStorage.
+  const SESS_KEY = 'ifhc_sessionSeen';
+  const seenThisSession = new Set();
+  try { for (const id of JSON.parse(sessionStorage.getItem(SESS_KEY) || '[]')) seenThisSession.add(String(id)); } catch (e) {}
+  const saveSession = () => { try { sessionStorage.setItem(SESS_KEY, JSON.stringify([...seenThisSession])); } catch (e) {} };
   let resetting = false;
   const saveSeen = () => {
     // merge with whatever other tabs saved so tabs don't overwrite each other
@@ -112,7 +126,11 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveSeen(); });
 
   // A post counts as seen when you click it (also middle/ctrl-click), or open its page.
-  const markSeen = id => { if (id && !seenStored.has(id)) { seenStored.add(id); saveSeen(); } };
+  const markSeen = id => {
+    if (!id) return;
+    if (!seenThisSession.has(id)) { seenThisSession.add(id); saveSession(); }
+    if (!seenStored.has(id)) { seenStored.add(id); saveSeen(); }
+  };
   const onClick = e => {
     const a = e.target.closest?.('article.post a[href*="/post/"]');
     if (a) markSeen(a.closest('article.post').dataset.id);
@@ -129,6 +147,25 @@
     store.set('hiddenPosts', [...hiddenPosts]);
   };
 
+  // ---- Undo popup (shown after hiding something with a button) ----
+  let toastEl = null, toastTimer;
+  function toast(msg, undo) {
+    clearTimeout(toastTimer);
+    toastEl?.remove();
+    const d = document.createElement('div');
+    d.className = 'ifhc-toast';
+    const t = document.createElement('span');
+    t.textContent = msg;
+    const u = document.createElement('button');
+    u.type = 'button'; u.textContent = 'Undo';
+    const close = () => { clearTimeout(toastTimer); d.remove(); if (toastEl === d) toastEl = null; };
+    u.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); close(); undo(); });
+    d.append(t, u);
+    document.body.appendChild(d);
+    toastEl = d;
+    toastTimer = setTimeout(close, 6000);
+  }
+
   // ---- Styles + block buttons ----
   const style = document.createElement('style');
   style.textContent = `
@@ -142,6 +179,13 @@
     .ifhc-creator:hover { background: #c00; }
     .ifhc-idol { background: rgba(110,50,170,.85); }
     .ifhc-idol:hover { background: #c0c; }
+    .ifhc-toast { position: fixed; left: 50%; transform: translateX(-50%); z-index: 2147483646;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 24px); box-sizing: border-box;
+      display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 16px; border-radius: 12px;
+      background: #222; color: #fff; font: 15px/1.3 sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.5); }
+    .ifhc-toast span { min-width: 0; overflow-wrap: anywhere; }
+    .ifhc-toast button { flex: none; min-height: 44px; min-width: 72px; border: 0; border-radius: 8px; padding: 0 14px;
+      background: #7ba2ff; color: #0d1220; font: 700 15px sans-serif; cursor: pointer; }
     /* per-post hide button: bottom right of the picture, just above the title bar */
     .ifhc-x { position: absolute; right: 8px; bottom: 52px; z-index: 3; width: 34px; height: 34px; padding: 0;
       border: 0; border-radius: 8px; background: rgba(0,0,0,.65); color: #fff; font-size: 17px; line-height: 34px;
@@ -169,7 +213,10 @@
     b.title = 'Hide this post';
     b.addEventListener('click', e => {
       e.preventDefault(); e.stopPropagation();
-      hiddenPosts.add(String(post.dataset.id)); saveHiddenPosts(); refilter();
+      const id = String(post.dataset.id);
+      const title = (post.querySelector('.post-details-left')?.textContent || '').trim().slice(0, 40);
+      hiddenPosts.add(id); saveHiddenPosts(); refilter();
+      toast(`Hid post${title ? ': ' + title : ' ' + id}`, () => { hiddenPosts.delete(id); store.set('hiddenPosts', [...hiddenPosts]); refilter(); });
     });
     wrap.appendChild(b);
   }
@@ -184,7 +231,10 @@
     b.title = `Hide all posts by this ${kind} (${link.textContent.trim()})`;
     b.addEventListener('click', e => {
       e.preventDefault(); e.stopPropagation();
-      KINDS[kind].set.add(slug); saveKind(KINDS[kind]); refilter();
+      const k = KINDS[kind];
+      const had = k.set.has(slug);
+      k.set.add(slug); saveKind(k); refilter();
+      toast(`Hidden ${kind}: ${link.textContent.trim()}`, () => { if (!had) k.set.delete(slug); saveKind(k); refilter(); });
     });
     link.before(group);
     group.append(link, b);
@@ -221,15 +271,17 @@
         const d = describe(a);
         if (d && d.slug) tags.push({ a, d });
       }
-      p = { tags, hasVideo: !!post.querySelector('.post-details-set .icon-video') };
+      const title = (post.querySelector('.post-details-left')?.textContent || '').toLowerCase();
+      p = { tags, title, hasVideo: !!post.querySelector('.post-details-set .icon-video') };
       parsedCache.set(post, p);
     }
     return p;
   }
 
   function evaluate(post) {
-    const { tags, hasVideo } = parsed(post);
+    const { tags, title, hasVideo } = parsed(post);
     let hide = false;
+    if (titleWords.size && titleHit(title)) hide = true;
     const idols = [];
     for (const { a, d } of tags) {
       const blocked = isBlocked(d);
@@ -251,7 +303,7 @@
     // Video posts carry an <i class="icon-video">; photo sets use icon-picture,
     // single photos have no icon. So "no video icon" = photo-only.
     if (hidePhotos && !hasVideo) hide = true;
-    if (hideSeen && seenBefore.has(post.dataset.id)) hide = true;
+    if (hideSeen && seenBefore.has(post.dataset.id) && !seenThisSession.has(post.dataset.id)) hide = true;
     if (hiddenPosts.has(post.dataset.id)) hide = true;
     if (!hide) addHideButton(post);
     (post.closest('.item') || post).classList.toggle('ifhc-hidden', hide);
@@ -459,7 +511,7 @@
       if (vid.readyState >= 2) diag.vid = 0;
       else vid.addEventListener('loadeddata', () => { diag.vid = performance.now(); diagFlush(); }, { once: true });
     }
-    const start = () => setTimeout(diagFlush, 3500);
+    const start = () => { setTimeout(diagFlush, 800); setTimeout(diagFlush, 3500); };
     if (document.readyState === 'complete') start(); else addEventListener('load', start, { once: true });
   }
   const diagText = () => {
@@ -513,6 +565,10 @@
       hiddenPosts.clear(); store.set('hiddenPosts', []); refilter();
     }
   });
+  GM_registerMenuCommand('Hidden title words (e.g. dance)…', () => {
+    const n = prompt('Posts with these words in the title are hidden (comma separated).\nA word also matches longer words that start with it ("dance" hides "dances"), but not "abundance".', [...titleWords].join(', '));
+    if (n !== null) { titleWords = new Set(n.split(',').map(w => w.toLowerCase().trim()).filter(Boolean)); saveWords(); refilter(); }
+  });
   GM_registerMenuCommand('Toggle hiding photo-only posts', () => {
     hidePhotos = !hidePhotos; store.set('hidePhotos', hidePhotos);
     alert('Photo-only posts are now ' + (hidePhotos ? 'HIDDEN' : 'SHOWN'));
@@ -532,7 +588,7 @@
       resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
     }
   });
-  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts'];
+  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts', 'blockedWords'];
   GM_registerMenuCommand('Export settings (backup)…', () => {
     const data = {};
     for (const k of SETTING_KEYS) data[k] = store.get(k, null);
@@ -660,8 +716,34 @@
     addEventListener('resize', maybeLoad);
   }
 
+  // Going Back reloads the list from page 1. Remember how far you had scrolled and how many
+  // pages were loaded, and put you back there.
+  const POS_KEY = 'ifhc_pos_' + location.pathname + location.search;
+  let restoreRec = null;
+  if (!done) {
+    try {
+      const nt = performance.getEntriesByType('navigation')[0];
+      const rec = JSON.parse(sessionStorage.getItem(POS_KEY) || 'null');
+      if (nt && nt.type === 'back_forward' && rec && rec.next > nextPage) restoreRec = rec;
+    } catch (e) {}
+    const savePos = () => { try { sessionStorage.setItem(POS_KEY, JSON.stringify({ next: nextPage, y: Math.round(scrollY) })); } catch (e) {} };
+    addEventListener('pagehide', savePos);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) savePos(); });
+  }
+  async function restorePlace(rec) {
+    running = true;
+    try { for (let g = 0; !done && nextPage < rec.next && g < MAX_SKIP; g++) await loadNext(); }
+    finally { running = false; }
+    try { history.scrollRestoration = 'manual'; } catch (e) {}
+    for (let i = 0; i < 12; i++) {
+      await new Promise(r => requestAnimationFrame(() => setTimeout(r, 80)));
+      scrollTo(0, rec.y);
+      if (Math.abs(scrollY - rec.y) < 4) break;
+    }
+  }
+
   apply();
-  maybeLoad();
+  if (restoreRec) restorePlace(restoreRec).then(maybeLoad); else maybeLoad();
   startupMs = performance.now() - T_START;
   // Re-apply filters when posts are added to the page
   let t;
