@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.17
+// @version      1.18
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_setClipboard
 // @updateURL    https://raw.githubusercontent.com/randommail5364-netizen/Site-cleaner/main/idolfap-hide-creators.user.js
 // @downloadURL  https://raw.githubusercontent.com/randommail5364-netizen/Site-cleaner/main/idolfap-hide-creators.user.js
 // @run-at       document-idle
@@ -18,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.17';
+  const VERSION = '1.18';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -398,7 +399,101 @@
     alert(`IdolFap speed report (v${VERSION})\n${location.pathname.slice(0, 30)}\n\n` + lines.join('\n'));
   }
 
+  // ---- Diagnostics: quietly log how each page load went, so it can be sent for analysis ----
+  // One short line per page visit, kept on this device only (nothing is sent anywhere).
+  // Menu: "Diagnostics: copy log" puts the lines on the clipboard so you can paste them to Claude.
+  const DIAG_KEY = 'perfLog', DIAG_MAX = 40;
+  let diagOn = store.get('diagOn', true);
+  const diag = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), pages: [], lagMax: 0, vid: null, hiddenSeen: document.hidden, saved: false, base: null };
+  const diagRead = () => { try { const v = GM_getValue(DIAG_KEY); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+  function diagLine() {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const res = performance.getEntriesByType('resource');
+    const r = x => (x == null || isNaN(x)) ? '?' : Math.round(x);
+    const d = new Date();
+    const kind = location.pathname.startsWith('/post/') ? 'post' : (location.pathname === '/' ? 'home' : 'other');
+    const fp = performance.getEntriesByName('first-contentful-paint')[0];
+    const kb = res.reduce((a, q) => a + ((q.transferSize || q.encodedBodySize || 0) / 1024), 0);
+    const vids = res.filter(q => /\.mp4/i.test(q.name));
+    const blk = res.filter(q => /^(link|script|css)$/.test(q.initiatorType)).map(q => q.responseEnd);
+    const c = navigator.connection || {};
+    const pg = diag.pages.length ? `${diag.pages.length}x avg${r(diag.pages.reduce((a, b) => a + b, 0) / diag.pages.length)}/max${r(Math.max(...diag.pages))}` : '-';
+    return [
+      `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+      `${kind}${kind === 'post' ? location.pathname.split('/')[2] : ''}`,
+      `nav=${nav ? nav.type : '?'}`,
+      `hidden=${diag.hiddenSeen ? 1 : 0}`,
+      nav ? `srv=${r(nav.responseStart)} txt=${r(nav.responseEnd)} parsed=${r(nav.domInteractive)} dcl=${r(nav.domContentLoadedEventEnd)} dclrun=${r(nav.domContentLoadedEventEnd - nav.domContentLoadedEventStart)} load=${r(nav.loadEventEnd)}` : 'nav=?',
+      `fcp=${fp ? r(fp.startTime) : '?'}`,
+      `blockEnd=${blk.length ? r(Math.max(...blk)) : '?'}`,
+      `js=${startupMs === null ? '?' : r(startupMs)}`,
+      `lag=${r(diag.lagMax)}`,
+      `req=${res.length}/${r(kb)}KB`,
+      `vid=${vids.length}/${r(vids.reduce((a, q) => a + (q.transferSize || 0) / 1024, 0))}KB` + (diag.vid != null ? ` frame=${r(diag.vid)}` : ''),
+      `scrollpages=${pg}`,
+      `net=${c.type || c.effectiveType || '?'}/${c.downlink || '?'}Mbps/rtt${c.rtt ?? '?'}${c.saveData ? '/saver' : ''}`,
+      `pf=${prefetchMode}`,
+    ].join(' ');
+  }
+  function diagFlush() {
+    if (!diagOn) return;
+    try {
+      const log = diagRead().filter(e => e.id !== diag.id);
+      log.push({ id: diag.id, t: diagLine() });
+      GM_setValue(DIAG_KEY, log.slice(-DIAG_MAX));
+    } catch (e) {}
+  }
+  if (diagOn) {
+    // measures how long the page was frozen (busy) during the first seconds
+    let last = performance.now(); const t0 = last;
+    const lagTimer = setInterval(() => {
+      const now = performance.now();
+      diag.lagMax = Math.max(diag.lagMax, now - last - 100);
+      last = now;
+      if (now - t0 > 12000) clearInterval(lagTimer);
+    }, 100);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { diag.hiddenSeen = true; diagFlush(); } });
+    addEventListener('pagehide', diagFlush);
+    const vid = document.querySelector('video');
+    if (vid) {
+      if (vid.readyState >= 2) diag.vid = 0;
+      else vid.addEventListener('loadeddata', () => { diag.vid = performance.now(); diagFlush(); }, { once: true });
+    }
+    const start = () => setTimeout(diagFlush, 3500);
+    if (document.readyState === 'complete') start(); else addEventListener('load', start, { once: true });
+  }
+  const diagText = () => {
+    const log = diagRead();
+    const c = navigator.connection || {};
+    return `IdolFap diagnostics v${VERSION} | ${log.length} page loads | cores=${navigator.hardwareConcurrency || '?'} mem=${navigator.deviceMemory || '?'}GB | ${navigator.userAgent.replace(/^Mozilla\/5.0 /, '').slice(0, 90)}\n` +
+      'Times are ms from the start of loading. hidden=1 means the tab was in the background at some point.\n' + log.map(e => e.t).join('\n');
+  };
+
   // ---- Menu ----
+  GM_registerMenuCommand(`Diagnostics: copy log (${diagOn ? 'ON' : 'OFF'})`, () => {
+    diagFlush();
+    const txt = diagText();
+    try { GM_setClipboard(txt, 'text'); alert('Diagnostics copied (' + diagRead().length + ' page loads). Paste them into the chat.'); }
+    catch (e) { prompt('Select all, copy, and paste into the chat:', txt); }
+  });
+  GM_registerMenuCommand('Diagnostics: save log as a file', () => {
+    diagFlush();
+    try {
+      const url = URL.createObjectURL(new Blob([diagText()], { type: 'text/plain' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = 'idolfap-diagnostics.txt';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      alert('Saved idolfap-diagnostics.txt to your Downloads folder. Send me that file (or its text).');
+    } catch (e) { alert('Could not save a file here. Use "Diagnostics: copy log" instead.'); }
+  });
+  GM_registerMenuCommand('Diagnostics: turn on/off', () => {
+    diagOn = !diagOn; store.set('diagOn', diagOn);
+    alert('Diagnostics logging is now ' + (diagOn ? 'ON' : 'OFF') + '. Reload the page for it to take effect.');
+  });
+  GM_registerMenuCommand('Diagnostics: clear log', () => {
+    if (confirm('Delete the diagnostics log?')) { GM_setValue(DIAG_KEY, []); alert('Cleared.'); }
+  });
   GM_registerMenuCommand('Speed report: why is it slow?', speedReport);
   GM_registerMenuCommand('Show status / version', () => {
     alert(`IdolFap script v${VERSION}\n\nHidden creators: ${KINDS.creator.set.size}\nHidden idols: ${KINDS.idol.set.size}` +
@@ -496,9 +591,10 @@
   const inflight = new Map();   // page number -> Promise of its .item elements (or null on error)
   function fetchPage(n) {
     if (!inflight.has(n)) {
+      const tFetch = performance.now();
       inflight.set(n, fetch(pageUrl(n), { credentials: 'same-origin' })
         .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
-        .then(t => [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')])
+        .then(t => { diag.pages.push(performance.now() - tFetch); return [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')]; })
         .catch(e => { console.warn('[IdolFap] load failed', e); return null; }));
     }
     return inflight.get(n);
