@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.16
+// @version      1.17
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.16';
+  const VERSION = '1.17';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -357,38 +357,45 @@
     const nav = performance.getEntriesByType('navigation')[0];
     const res = performance.getEntriesByType('resource');
     const kb = r => (r.transferSize || r.encodedBodySize || 0) / 1024;
-    const name = r => { try { const u = new URL(r.name); return (u.host === location.host ? '' : u.host) + u.pathname.split('/').pop().slice(0, 28); } catch (e) { return r.name.slice(0, 30); } };
+    const name = r => { try { const u = new URL(r.name); return (u.host === location.host ? '' : u.host + '/') + u.pathname.split('/').pop().slice(-22); } catch (e) { return r.name.slice(-24); } };
     const lines = [];
+    const v = [];
     if (nav) {
+      const dclRun = nav.domContentLoadedEventEnd - nav.domContentLoadedEventStart;
+      const parseWait = nav.domInteractive - nav.responseEnd;
       lines.push(`Server answered after: ${ms(nav.responseStart)}`);
       lines.push(`Page text arrived by: ${ms(nav.responseEnd)}`);
-      lines.push(`Page usable (DOM ready): ${ms(nav.domContentLoadedEventEnd)}`);
+      lines.push(`Parsing finished at: ${ms(nav.domInteractive)}  (waited ${ms(parseWait)})`);
+      lines.push(`Site start-up code ran: ${ms(dclRun)}`);
+      lines.push(`Page ready at: ${ms(nav.domContentLoadedEventEnd)}`);
       lines.push(`Everything loaded: ${nav.loadEventEnd ? ms(nav.loadEventEnd) : 'still loading'}`);
+      if (nav.responseStart > 700) v.push('The site\'s server is slow to answer (their side).');
+      if (parseWait > 800) v.push(`The browser spent ${ms(parseWait)} between receiving the page and finishing it. Look at "Blocking files" below: if they ended early, the time went on running the site's scripts/styles on this phone, or this tab was loading in the background.`);
+      if (dclRun > 500) v.push(`The site's own start-up code took ${ms(dclRun)} on this phone.`);
     }
     const fp = performance.getEntriesByName('first-contentful-paint')[0];
     if (fp) lines.push(`First thing drawn: ${ms(fp.startTime)}`);
-    if (startupMs !== null) lines.push(`This script's startup work: ${ms(startupMs)}`);
+    if (startupMs !== null) {
+      lines.push(`This script's start-up work: ${ms(startupMs)}`);
+      if (startupMs > 400) v.push('This script adds noticeable delay at start-up.');
+    }
+    // files the page must have before it can draw
+    const blocking = res.filter(r => /^(link|script|css)$/.test(r.initiatorType) && r.responseEnd > 0)
+      .sort((a, b) => b.responseEnd - a.responseEnd).slice(0, 4);
+    lines.push('', 'Blocking files (start to end):');
+    for (const r of blocking) lines.push(`  ${name(r)}  ${Math.round(r.startTime)} to ${Math.round(r.responseEnd)}  ${Math.round(kb(r))} KB`);
     const bytes = res.reduce((a, r) => a + kb(r), 0);
-    const kinds = {};
-    for (const r of res) { const k = r.initiatorType; (kinds[k] = kinds[k] || { n: 0, kb: 0 }); kinds[k].n++; kinds[k].kb += kb(r); }
-    lines.push('', `Requests so far: ${res.length}, about ${Math.round(bytes)} KB`);
-    lines.push(Object.entries(kinds).map(([k, v]) => `${k}: ${v.n} (${Math.round(v.kb)} KB)`).join(', '));
-    const third = [...new Set(res.map(r => { try { return new URL(r.name).host; } catch (e) { return ''; } }).filter(h => h && h !== location.host))];
-    if (third.length) lines.push(`Other sites contacted: ${third.join(', ')}`);
-    lines.push('', 'Slowest requests:');
-    for (const r of [...res].sort((a, b) => b.duration - a.duration).slice(0, 5)) lines.push(`  ${name(r)}  ${ms(r.duration)}  ${Math.round(kb(r))} KB`);
     const vids = res.filter(r => /\.mp4/i.test(r.name));
-    if (vids.length) lines.push('', `Video requests: ${vids.length}, total ${ms(vids.reduce((a, r) => a + r.duration, 0))}, ${Math.round(vids.reduce((a, r) => a + kb(r), 0))} KB`);
+    lines.push('', `${res.length} requests, ${Math.round(bytes)} KB` + (vids.length ? `, of which video: ${vids.length} requests, ${Math.round(vids.reduce((a, r) => a + kb(r), 0))} KB` : ''));
+    const third = [...new Set(res.map(r => { try { return new URL(r.name).host; } catch (e) { return ''; } }).filter(h => h && h !== location.host))];
+    if (third.length) lines.push(`Other sites: ${third.join(', ')}`);
     const c = navigator.connection;
-    if (c) lines.push('', `Connection: ${c.type || ''} ${c.effectiveType || ''} ~${c.downlink || '?'} Mbps, round trip ~${c.rtt ?? '?'} ms${c.saveData ? ', data saver ON' : ''}`);
-    // verdict
-    const v = [];
-    if (nav && nav.responseStart > 700) v.push('The site\'s server is slow to answer. That part is on their side and cannot be fixed from here.');
-    if (c && c.rtt > 300) v.push('Your connection has a long round trip, which slows every request.');
-    if (startupMs !== null && startupMs > 400) v.push('This script is adding noticeable delay at startup.');
-    if (bytes > 2500) v.push('The page itself is heavy (' + Math.round(bytes) + ' KB).');
-    lines.push('', v.length ? 'Likely causes:\n- ' + v.join('\n- ') : 'Nothing stands out as unusually slow on this page.');
-    alert(`IdolFap speed report (v${VERSION})\n\n` + lines.join('\n'));
+    if (c) {
+      lines.push(`Connection: ${c.type || ''} ${c.effectiveType || ''} ~${c.downlink || '?'} Mbps${c.saveData ? ', data saver ON' : ''}`);
+      if (c.rtt > 300) v.push('Your connection has a long round trip.');
+    }
+    lines.push('', v.length ? 'Likely causes:\n- ' + v.join('\n- ') : 'Nothing stands out as unusually slow.');
+    alert(`IdolFap speed report (v${VERSION})\n${location.pathname.slice(0, 30)}\n\n` + lines.join('\n'));
   }
 
   // ---- Menu ----
