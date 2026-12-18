@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.21
+// @version      1.22
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.21';
+  const VERSION = '1.22';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -115,6 +115,12 @@
   const SESS_KEY = 'ifhc_sessionSeen';
   const seenThisSession = new Set();
   try { for (const id of JSON.parse(sessionStorage.getItem(SESS_KEY) || '[]')) seenThisSession.add(String(id)); } catch (e) {}
+  // Only Back/Forward keeps them visible. A refresh, or opening a list page fresh, hides them.
+  try {
+    const nt = performance.getEntriesByType('navigation')[0];
+    const onPost = location.pathname.startsWith('/post/');
+    if (nt && (nt.type === 'reload' || (nt.type === 'navigate' && !onPost))) { seenThisSession.clear(); sessionStorage.removeItem(SESS_KEY); }
+  } catch (e) {}
   const saveSession = () => { try { sessionStorage.setItem(SESS_KEY, JSON.stringify([...seenThisSession])); } catch (e) {} };
   let resetting = false;
   const saveSeen = () => {
