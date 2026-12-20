@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.27
+// @version      1.29
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.27';
+  const VERSION = '1.29';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -110,6 +110,18 @@
   let hidePhotos = store.get('hidePhotos', true);
   let hideSeen = store.get('hideSeen', true);
   // video prefetch: 'off' | 'wifi' (only when the browser says it's on Wi-Fi) | 'always'
+  // Loading speed: how hard the script hits the site. Slower = fewer requests at once.
+  //   burst: pages loaded in a row | skip: hidden pages skipped in a row | ahead: pages fetched in advance
+  //   gap: ms between requests | restore: pages reloaded after Back | pause: ms before a new burst
+  const SPEEDS = {
+    normal: { label: 'Normal',      burst: 10, skip: 300, ahead: 3, gap: 0,    restore: 300, pause: 300,  prefetch: true },
+    gentle: { label: 'Gentle',      burst: 6,  skip: 40,  ahead: 1, gap: 350,  restore: 15,  pause: 800,  prefetch: true },
+    slow:   { label: 'Very gentle', burst: 3,  skip: 12,  ahead: 0, gap: 1500, restore: 6,   pause: 2500, prefetch: false },
+  };
+  let speed = store.get('loadSpeed', 'slow');
+  if (!SPEEDS[speed]) speed = 'slow';
+  const P = () => SPEEDS[speed];
+  let siteBlocked = false;   // set when the site answers with its "Sorry. Please try later" page
   let prefetchMode = store.get('prefetchMode', store.get('prefetchVideos', true) === false ? 'off' : 'wifi');
 
   // Group tags (ITZY, TWICE, MEDIA...) are learned from the posts: the first idol tag
@@ -177,7 +189,7 @@
     u.type = 'button'; u.textContent = 'Undo';
     const close = () => { clearTimeout(toastTimer); d.remove(); if (toastEl === d) toastEl = null; };
     u.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); close(); undo(); });
-    d.append(t, u);
+    if (undo) d.append(t, u); else d.append(t);
     document.body.appendChild(d);
     toastEl = d;
     toastTimer = setTimeout(close, 6000);
@@ -372,7 +384,7 @@
     return c ? (c.type || c.effectiveType || 'unknown') : 'unknown';
   }
   function allowPrefetch() {
-    if (prefetchMode === 'off' || navigator.connection?.saveData) return false;
+    if (siteBlocked || !P().prefetch || prefetchMode === 'off' || navigator.connection?.saveData) return false;
     if (prefetchMode === 'always') return true;
     const type = navigator.connection?.type;
     if (type) return type === 'wifi' || type === 'ethernet';
@@ -385,10 +397,13 @@
     prefetchActive++;
     try {
       // the video file's address is on the post page (it can't be reliably guessed from the card)
+      noteRequest();
       const html = await (await fetch(`/post/${postId}/`, { credentials: 'same-origin' })).text();
+      if (/please try later/i.test(html) && !/<video/i.test(html)) { siteBlocked = true; recordBlock('prefetch'); return; }
       const m = html.match(/<video[\s\S]*?<source[^>]*\ssrc="([^"]+\.mp4[^"]*)"/i);
       if (!m) return;
       const ctl = new AbortController();
+      noteRequest();
       const r = await fetch(new URL(m[1], location.origin).href, { signal: ctl.signal, priority: 'low' });
       const mb = (+r.headers.get('content-length') || 0) / 1048576;
       if (!r.ok || mb > PREFETCH_MAX_MB) { ctl.abort(); return; }
@@ -534,10 +549,49 @@
     const start = () => { setTimeout(diagFlush, 800); setTimeout(diagFlush, 3500); };
     if (document.readyState === 'complete') start(); else addEventListener('load', start, { once: true });
   }
+  // Request ledger: when did this script ask the site for something (any page, any tab)?
+  // Together with the block log it shows whether blocks follow bursts of requests.
+  const LEDGER_KEY = 'reqLog', BLOCK_KEY = 'blockLog';
+  const reqTimes = [];
+  const readList = k => { try { const v = GM_getValue(k); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+  function noteRequest() { reqTimes.push(Date.now()); reqSinceFlush++; }
+  let reqSinceFlush = 0;
+  function ledgerFlush() {
+    if (!reqTimes.length) return;
+    try {
+      const cut = Date.now() - 3600e3;
+      const all = readList(LEDGER_KEY).filter(t => t > cut).concat(reqTimes.splice(0));
+      GM_setValue(LEDGER_KEY, all.slice(-1500));
+    } catch (e) {}
+  }
+  setInterval(ledgerFlush, 4000);
+  addEventListener('pagehide', ledgerFlush);
+  const recent = (list, mins) => list.filter(t => t > Date.now() - mins * 60e3).length;
+  function recordBlock(where) {
+    ledgerFlush();
+    try {
+      const led = readList(LEDGER_KEY);
+      const loads = readList(DIAG_KEY).filter(e => { const m = /^(\d+)-(\d+) (\d+):(\d+)/.exec(e.t); return m; }).length;
+      const c = navigator.connection || {};
+      const d = new Date();
+      const line = `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} BLOCKED(${where}) ${location.pathname.slice(0, 30)} ` +
+        `speed=${speed} script requests: last1min=${recent(led, 1)} last10min=${recent(led, 10)} last60min=${recent(led, 60)} ` +
+        `net=${c.type || c.effectiveType || '?'} pf=${prefetchMode} cookies=${document.cookie ? 'yes' : 'none'}`;
+      const log = readList(BLOCK_KEY);
+      if (log.length && log[log.length - 1].slice(0, 11) === line.slice(0, 11) && log[log.length - 1].includes(`(${where})`)) return;   // same minute, same place
+      log.push(line);
+      GM_setValue(BLOCK_KEY, log.slice(-20));
+    } catch (e) {}
+  }
+  // is this very page the site's error page?
+  if (!document.querySelector('main .grid, article.post') && /please try later/i.test(document.body?.innerText || '')) recordBlock('page');
+
   const diagText = () => {
     const log = diagRead();
     const c = navigator.connection || {};
     return `IdolFap diagnostics v${VERSION} | ${log.length} page loads | cores=${navigator.hardwareConcurrency || '?'} mem=${navigator.deviceMemory || '?'}GB | ${navigator.userAgent.replace(/^Mozilla\/5.0 /, '').slice(0, 90)}\n` +
+      `Script requests to the site: last 10 min ${recent(readList(LEDGER_KEY), 10)}, last 60 min ${recent(readList(LEDGER_KEY), 60)}\n` +
+      'BLOCK EVENTS (the site showed "Sorry. Please try later"):\n' + (readList(BLOCK_KEY).join('\n') || '(none recorded)') + '\n\n' +
       'Times are ms from the start of loading. hidden=1 means the tab was in the background at some point.\n' + log.map(e => e.t).join('\n');
   };
 
@@ -564,7 +618,7 @@
     alert('Diagnostics logging is now ' + (diagOn ? 'ON' : 'OFF') + '. Reload the page for it to take effect.');
   });
   GM_registerMenuCommand('Diagnostics: clear log', () => {
-    if (confirm('Delete the diagnostics log?')) { GM_setValue(DIAG_KEY, []); alert('Cleared.'); }
+    if (confirm('Delete the diagnostics log?')) { GM_setValue(DIAG_KEY, []); GM_setValue(BLOCK_KEY, []); GM_setValue(LEDGER_KEY, []); alert('Cleared.'); }
   });
   GM_registerMenuCommand('Speed report: why is it slow?', speedReport);
   GM_registerMenuCommand('How many posts are hidden?', () => {
@@ -579,7 +633,12 @@
   GM_registerMenuCommand('Show status / version', () => {
     alert(`IdolFap script v${VERSION}\n\nHidden creators: ${KINDS.creator.set.size}\nHidden idols: ${KINDS.idol.set.size}` +
       `\nSingle posts hidden: ${hiddenPosts.size}\nSeen posts remembered: ${seenStored.size}\nKnown group tags: ${groupSet.size}\n` +
-      `Photo-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
+      `Loading speed: ${P().label}${siteBlocked ? ' (site is refusing requests)' : ''}\nPhoto-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
+  });
+  GM_registerMenuCommand('Loading speed: cycle Very gentle / Normal / Gentle', () => {
+    speed = { slow: 'normal', normal: 'gentle', gentle: 'slow' }[speed] || 'slow';
+    store.set('loadSpeed', speed);
+    alert(`Loading speed: ${P().label.toUpperCase()}\n\nVery gentle = fewest requests (slowest scrolling, no video prefetch)\nGentle = in between\nNormal = fastest, most requests\n\nFully applies after you reload the page.`);
   });
   GM_registerMenuCommand('Video prefetch: cycle Off / Wi-Fi only / Always', () => {
     prefetchMode = { off: 'wifi', wifi: 'always', always: 'off' }[prefetchMode] || 'wifi';
@@ -661,8 +720,6 @@
   }
 
   // ---- Infinite scroll: append following pages to this one ----
-  const MAX_PER_BURST = 10;   // pages fetched in a row before waiting for more scrolling
-  const MAX_SKIP = 300;       // max all-hidden pages skipped in one go
   const PRELOAD_PX = 1500;    // start loading this far before the bottom
   const grid = document.querySelector('main .grid');
   const activeLink = document.querySelector('.pagination .page-item.active .page-link');
@@ -676,14 +733,25 @@
   let sentinel, failures = 0;
 
   // Pages are fetched a few ahead in parallel, but always added in order.
-  const PREFETCH = 3;
+  let nextSlot = 0;
   const inflight = new Map();   // page number -> Promise of its .item elements (or null on error)
   function fetchPage(n) {
     if (!inflight.has(n)) {
       const tFetch = performance.now();
-      inflight.set(n, fetch(pageUrl(n), { credentials: 'same-origin' })
+      // requests leave at least P().gap ms apart
+      const slot = Math.max(performance.now(), nextSlot); nextSlot = slot + P().gap;
+      inflight.set(n, new Promise(r => setTimeout(r, Math.max(0, slot - performance.now())))
+        .then(() => { if (siteBlocked) return Promise.reject(new Error('blocked')); noteRequest(); return fetch(pageUrl(n), { credentials: 'same-origin' }); })
         .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
-        .then(t => { diag.pages.push(performance.now() - tFetch); return [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')]; })
+        .then(t => {
+          diag.pages.push(performance.now() - tFetch);
+          const items = [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')];
+          if (!items.length && /please try later/i.test(t)) {
+            siteBlocked = true; done = true; recordBlock('scroll');
+            toast('The site is refusing requests right now. Loading is paused. Try again later.', () => {});
+          }
+          return items;
+        })
         .catch(e => { console.warn('[IdolFap] load failed', e); return null; }));
     }
     return inflight.get(n);
@@ -694,7 +762,7 @@
     try {
       const n = nextPage;
       const request = fetchPage(n);
-      for (let i = 1; i <= PREFETCH; i++) if (!lastPage || n + i <= lastPage) fetchPage(n + i);
+      for (let i = 1; i <= P().ahead; i++) if (!lastPage || n + i <= lastPage) fetchPage(n + i);
       const items = await request;
       inflight.delete(n);
       if (items === null) { if (++failures >= 3) done = true; return 0; }
@@ -730,14 +798,14 @@
     running = true;
     let shown = 0, tries = 0;
     try {
-      while (!done && near() && shown < MAX_PER_BURST && tries++ < MAX_SKIP) {
+      while (!done && near() && shown < P().burst && tries++ < P().skip) {
         const visible = await loadNext();
         if (visible) { shown++; await new Promise(r => requestAnimationFrame(r)); }
       }
     } finally { running = false; }
     // burst finished but the bottom is still close (page still short): carry on shortly,
     // otherwise nothing would restart loading if you're already at the bottom
-    if (!done && shown >= MAX_PER_BURST && near()) setTimeout(maybeLoad, 300);
+    if (!done && shown >= P().burst && near()) setTimeout(maybeLoad, P().pause);
   }
 
   if (!done) {
@@ -765,7 +833,7 @@
   }
   async function restorePlace(rec) {
     running = true;
-    try { for (let g = 0; !done && nextPage < rec.next && g < MAX_SKIP; g++) await loadNext(); }
+    try { for (let g = 0; !done && nextPage < rec.next && g < P().restore; g++) await loadNext(); }
     finally { running = false; }
     try { history.scrollRestoration = 'manual'; } catch (e) {}
     for (let i = 0; i < 12; i++) {
