@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.29
+// @version      1.30
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.29';
+  const VERSION = '1.30';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -517,7 +517,7 @@
       `lag=${r(diag.lagMax)}`,
       `req=${res.length}/${r(kb)}KB`,
       `vid=${vids.length}/${r(vids.reduce((a, q) => a + (q.transferSize || 0) / 1024, 0))}KB` + (diag.vid != null ? ` frame=${r(diag.vid)}` : ''),
-      `scrollpages=${pg}`,
+      `scrollpages=${pg}${diag.cached ? '+' + diag.cached + 'cached' : ''}`,
       `net=${c.type || c.effectiveType || '?'}/${c.downlink || '?'}Mbps/rtt${c.rtt ?? '?'}${c.saveData ? '/saver' : ''}`,
       `pf=${prefetchMode}`,
     ].join(' ');
@@ -735,8 +735,28 @@
   // Pages are fetched a few ahead in parallel, but always added in order.
   let nextSlot = 0;
   const inflight = new Map();   // page number -> Promise of its .item elements (or null on error)
+  // Pages already fetched in this tab are kept for 15 minutes, so Back / refresh don't ask the site again.
+  const PCACHE = 'ifhc_pg_', PCACHE_TTL = 15 * 60e3;
+  function cacheGet(url) {
+    try {
+      const rec = JSON.parse(sessionStorage.getItem(PCACHE + url) || 'null');
+      if (!rec || Date.now() - rec.t > PCACHE_TTL) return null;
+      const d = new DOMParser().parseFromString(`<div class="grid">${rec.h}</div>`, 'text/html');
+      const items = [...d.querySelectorAll('.grid > .item')];
+      return items.length ? items : null;
+    } catch (e) { return null; }
+  }
+  function cachePut(url, items) {
+    const h = items.map(i => i.outerHTML).join('');
+    try { sessionStorage.setItem(PCACHE + url, JSON.stringify({ t: Date.now(), h })); }
+    catch (e) {   // storage full: drop the old pages and try once more
+      try { for (const k of Object.keys(sessionStorage)) if (k.startsWith(PCACHE)) sessionStorage.removeItem(k); sessionStorage.setItem(PCACHE + url, JSON.stringify({ t: Date.now(), h })); } catch (e2) {}
+    }
+  }
   function fetchPage(n) {
     if (!inflight.has(n)) {
+      const cached = cacheGet(pageUrl(n));
+      if (cached) { diag.cached = (diag.cached || 0) + 1; inflight.set(n, Promise.resolve(cached)); return inflight.get(n); }
       const tFetch = performance.now();
       // requests leave at least P().gap ms apart
       const slot = Math.max(performance.now(), nextSlot); nextSlot = slot + P().gap;
@@ -750,6 +770,7 @@
             siteBlocked = true; done = true; recordBlock('scroll');
             toast('The site is refusing requests right now. Loading is paused. Try again later.', () => {});
           }
+          if (items.length) cachePut(pageUrl(n), items);
           return items;
         })
         .catch(e => { console.warn('[IdolFap] load failed', e); return null; }));
