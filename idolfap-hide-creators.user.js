@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.23
+// @version      1.24
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.23';
+  const VERSION = '1.24';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -294,15 +294,17 @@
 
   function evaluate(post) {
     const { tags, title, hasVideo } = parsed(post);
-    let hide = false;
-    if (titleWords.size && titleHit(title)) hide = true;
-    if (titleEnds.size && endHit(title)) hide = true;
+    let hide = false, why = '';
+    const mark = r => { hide = true; if (!why) why = r; };   // first reason wins, for the counts
+    if (hiddenPosts.has(post.dataset.id)) mark('hidden one by one (🗑)');
+    if (titleWords.size && titleHit(title)) mark('title word (e.g. dance)');
+    if (titleEnds.size && endHit(title)) mark('title "Name - nude" style');
     const idols = [];
     for (const { a, d } of tags) {
       const blocked = isBlocked(d);
       if (!blocked) addBlockButton(a, d.kind, d.slug);
       // A blocked creator hides the post.
-      if (d.kind === 'creator') { if (blocked) hide = true; }
+      if (d.kind === 'creator') { if (blocked) mark('blocked creator'); }
       else idols.push({ d, blocked });
     }
     // Idols: hide only if ALL of the post's idols are blocked, so blocking one
@@ -313,16 +315,16 @@
       const members = idols.filter(i => !groupSet.has(i.d.slug));
       const groups = idols.filter(i => groupSet.has(i.d.slug));
       const all = list => list.length > 0 && list.every(i => i.blocked);
-      if (all(members) || all(groups)) hide = true;
+      if (all(members) || all(groups)) mark('blocked idols');
     }
     // Video posts carry an <i class="icon-video">; photo sets use icon-picture,
     // single photos have no icon. So "no video icon" = photo-only.
-    if (hidePhotos && !hasVideo) hide = true;
-    if (hideSeen && seenBefore.has(post.dataset.id) && !seenThisSession.has(post.dataset.id)) hide = true;
-    if (hiddenPosts.has(post.dataset.id)) hide = true;
+    if (hidePhotos && !hasVideo) mark('photo-only');
+    if (hideSeen && seenBefore.has(post.dataset.id) && !seenThisSession.has(post.dataset.id)) mark('already seen');
     if (!hide) addHideButton(post);
     (post.closest('.item') || post).classList.toggle('ifhc-hidden', hide);
     post.dataset.ifhc = rules;
+    if (why) post.dataset.ifhcWhy = why; else delete post.dataset.ifhcWhy;
     if (viewObserver && hasVideo) { hide ? viewObserver.unobserve(post) : viewObserver.observe(post); }
   }
 
@@ -562,6 +564,15 @@
     if (confirm('Delete the diagnostics log?')) { GM_setValue(DIAG_KEY, []); alert('Cleared.'); }
   });
   GM_registerMenuCommand('Speed report: why is it slow?', speedReport);
+  GM_registerMenuCommand('How many posts are hidden?', () => {
+    const all = document.querySelectorAll('article.post');
+    const counts = {};
+    let hiddenN = 0;
+    for (const a of all) { const w = a.dataset.ifhcWhy; if (w) { counts[w] = (counts[w] || 0) + 1; hiddenN++; } }
+    const rows = Object.entries(counts).sort((x, y) => y[1] - x[1]).map(([w, n]) => `${n}  ${w}`);
+    alert(`On this page (all loaded so far):\n${hiddenN} hidden, ${all.length - hiddenN} shown, ${all.length} total\n\n` +
+      (rows.length ? rows.join('\n') : 'Nothing hidden.') + '\n\nA post is counted once, under its first reason.');
+  });
   GM_registerMenuCommand('Show status / version', () => {
     alert(`IdolFap script v${VERSION}\n\nHidden creators: ${KINDS.creator.set.size}\nHidden idols: ${KINDS.idol.set.size}` +
       `\nSingle posts hidden: ${hiddenPosts.size}\nSeen posts remembered: ${seenStored.size}\nKnown group tags: ${groupSet.size}\n` +
