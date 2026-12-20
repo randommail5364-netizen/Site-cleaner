@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.31
+// @version      1.32
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.31';
+  const VERSION = '1.32';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -819,19 +819,26 @@
     if (running || done) return;
     running = true;
     let shown = 0, tries = 0;
+    const note = t => { if (sentinel) sentinel.textContent = t; };
     try {
       while (!done && near() && shown < P().burst && tries++ < P().skip) {
+        note(`Loading more posts… (page ${nextPage})`);
         const visible = await loadNext();
         if (visible) { shown++; await new Promise(r => requestAnimationFrame(r)); }
       }
     } finally { running = false; }
-    // burst finished but the bottom is still close (page still short): carry on shortly,
-    // otherwise nothing would restart loading if you're already at the bottom
-    if (!done && shown >= P().burst && near()) setTimeout(maybeLoad, P().pause);
+    // Burst finished but the bottom is still close (the page is still short, e.g. because the
+    // pages just loaded were all hidden/already seen): carry on after a pause. Without this,
+    // nothing would restart loading and the page would stay blank.
+    if (!done && near() && (shown >= P().burst || tries >= P().skip)) {
+      note(`Looking for posts you haven't seen… (page ${nextPage})`);
+      setTimeout(maybeLoad, P().pause);
+    } else note(done ? '' : '');
   }
 
   if (!done) {
     sentinel = document.createElement('div');
+    sentinel.style.cssText = 'text-align:center;padding:14px 8px;font:14px sans-serif;opacity:.7;min-height:1px';
     grid.after(sentinel);
     // the numbered pagination is no longer needed
     document.querySelector('.page-pagination')?.style.setProperty('display', 'none');
