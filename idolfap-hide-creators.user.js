@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.32
+// @version      1.36
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.32';
+  const VERSION = '1.36';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -118,9 +118,13 @@
     gentle: { label: 'Gentle',      burst: 6,  skip: 40,  ahead: 1, gap: 350,  restore: 15,  pause: 800,  prefetch: true },
     slow:   { label: 'Very gentle', burst: 3,  skip: 12,  ahead: 0, gap: 1500, restore: 6,   pause: 2500, prefetch: false },
   };
-  let speed = store.get('loadSpeed', 'slow');
-  if (!SPEEDS[speed]) speed = 'slow';
+  let speed = store.get('loadSpeed', 'gentle');
+  if (!SPEEDS[speed]) speed = 'gentle';
   const P = () => SPEEDS[speed];
+  // "epoch" goes up whenever something is UN-hidden (undo, unhide, reset). The skip-ahead memory
+  // (see "Skip pages already known to be hidden") is only trusted for the same epoch.
+  let epoch = +store.get('epoch', 0) || 0;
+  const loosen = () => { epoch++; store.set('epoch', epoch); };
   let siteBlocked = false;   // set when the site answers with its "Sorry. Please try later" page
   let prefetchMode = store.get('prefetchMode', store.get('prefetchVideos', true) === false ? 'off' : 'wifi');
 
@@ -245,7 +249,7 @@
       const id = String(post.dataset.id);
       const title = (post.querySelector('.post-details-left')?.textContent || '').trim().slice(0, 40);
       hiddenPosts.add(id); saveHiddenPosts(); refilter();
-      toast(`Hid post${title ? ': ' + title : ' ' + id}`, () => { hiddenPosts.delete(id); store.set('hiddenPosts', [...hiddenPosts]); refilter(); });
+      toast(`Hid post${title ? ': ' + title : ' ' + id}`, () => { loosen(); hiddenPosts.delete(id); store.set('hiddenPosts', [...hiddenPosts]); refilter(); });
     });
     wrap.appendChild(b);
   }
@@ -263,7 +267,7 @@
       const k = KINDS[kind];
       const had = k.set.has(slug);
       k.set.add(slug); saveKind(k); refilter();
-      toast(`Hidden ${kind}: ${link.textContent.trim()}`, () => { if (!had) k.set.delete(slug); saveKind(k); refilter(); });
+      toast(`Hidden ${kind}: ${link.textContent.trim()}`, () => { loosen(); if (!had) k.set.delete(slug); saveKind(k); refilter(); });
     });
     link.before(group);
     group.append(link, b);
@@ -353,7 +357,7 @@
         const idols = parsed(post).tags.filter(t => t.d.kind === 'idol');
         if (idols.length >= 2 && !groupSet.has(idols[0].d.slug)) { groupSet.add(idols[0].d.slug); learned = true; }
       }
-      if (learned) { store.set('idolGroups', [...groupSet]); rules++; continue; }
+      if (learned) { store.set('idolGroups', [...groupSet]); rules++; run = null; continue; }   // a new group tag can change earlier verdicts
       for (const post of todo) evaluate(post);
       return;
     }
@@ -517,7 +521,7 @@
       `lag=${r(diag.lagMax)}`,
       `req=${res.length}/${r(kb)}KB`,
       `vid=${vids.length}/${r(vids.reduce((a, q) => a + (q.transferSize || 0) / 1024, 0))}KB` + (diag.vid != null ? ` frame=${r(diag.vid)}` : ''),
-      `scrollpages=${pg}${diag.cached ? '+' + diag.cached + 'cached' : ''}`,
+      `scrollpages=${pg}${diag.cached ? '+' + diag.cached + 'cached' : ''} skipped=${diag.skipped || 0}`,
       `net=${c.type || c.effectiveType || '?'}/${c.downlink || '?'}Mbps/rtt${c.rtt ?? '?'}${c.saveData ? '/saver' : ''}`,
       `pf=${prefetchMode}`,
     ].join(' ');
@@ -637,7 +641,7 @@
       `Loading speed: ${P().label}${siteBlocked ? ' (site is refusing requests)' : ''}\nPhoto-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
   });
   GM_registerMenuCommand('Loading speed: cycle Very gentle / Normal / Gentle', () => {
-    speed = { slow: 'normal', normal: 'gentle', gentle: 'slow' }[speed] || 'slow';
+    speed = { slow: 'normal', normal: 'gentle', gentle: 'slow' }[speed] || 'gentle';
     store.set('loadSpeed', speed);
     alert(`Loading speed: ${P().label.toUpperCase()}\n\nVery gentle = fewest requests (slowest scrolling, no video prefetch)\nGentle = in between\nNormal = fastest, most requests\n\nFully applies after you reload the page.`);
   });
@@ -651,7 +655,7 @@
   GM_registerMenuCommand('Hidden single posts: show count / unhide all', () => {
     if (!hiddenPosts.size) { alert('You have not hidden any single posts.'); return; }
     if (confirm(`${hiddenPosts.size} single posts are hidden with the 🗑 button.\n\nUnhide ALL of them?`)) {
-      hiddenPosts.clear(); store.set('hiddenPosts', []); refilter();
+      loosen(); hiddenPosts.clear(); store.set('hiddenPosts', []); refilter();
     }
   });
   GM_registerMenuCommand('Hidden title words (e.g. dance)…', () => {
@@ -661,6 +665,10 @@
   GM_registerMenuCommand('Hidden "Name - ___" titles (nude, shows tits)…', () => {
     const n = prompt('Hide posts titled like "Name - nude". Words after the dash, comma separated (must match the whole ending):', [...titleEnds].join(', '));
     if (n !== null) { titleEnds = new Set(n.split(',').map(normEnd).filter(Boolean)); saveEnds(); refilter(); }
+  });
+  GM_registerMenuCommand('Skip pages already known to be hidden: on/off', () => {
+    skipOn = !skipOn; store.set('skipKnownHidden', skipOn);
+    alert('Skipping known-hidden pages is now ' + (skipOn ? 'ON' : 'OFF') + '. Reload the page for it to take effect.');
   });
   GM_registerMenuCommand('Toggle hiding photo-only posts', () => {
     hidePhotos = !hidePhotos; store.set('hidePhotos', hidePhotos);
@@ -678,7 +686,7 @@
   });
   GM_registerMenuCommand('Reset seen history', () => {
     if (confirm(`Forget all ${seenStored.size} seen posts?`)) {
-      resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
+      loosen(); resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
     }
   });
   const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts', 'blockedWords', 'blockedTitleEnds'];
@@ -693,6 +701,7 @@
     try {
       const data = JSON.parse(txt);
       for (const k of SETTING_KEYS) if (data[k] != null) store.set(k, data[k]);
+      loosen();
       alert('Settings restored. The page will reload.');
       location.reload();
     } catch (e) { alert('That text is not valid exported settings.'); }
@@ -701,7 +710,7 @@
     const n = prompt('Idol tags treated as GROUPS (e.g. itzy, twice), comma separated:', [...groupSet].join(', '));
     if (n !== null) {
       groupSet.clear(); n.split(',').map(norm).filter(Boolean).forEach(g => groupSet.add(g));
-      store.set('idolGroups', [...groupSet]); refilter();
+      store.set('idolGroups', [...groupSet]); loosen(); refilter();
     }
   });
   for (const [kind, k] of Object.entries(KINDS)) {
@@ -802,6 +811,7 @@
       nextPage++;
       if (lastPage && nextPage > lastPage) done = true;
       apply();   // filter first, so hidden posts never load their thumbnails
+      notePage(pageIds(items));
       const visible = added.filter(x => !x.classList.contains('ifhc-hidden'));
       visible.forEach(x => x.querySelectorAll('img.lazy[data-src]').forEach(img => {
         img.src = img.dataset.src; img.classList.remove('lazy');
@@ -809,6 +819,101 @@
       return visible.length;
     } finally { loading = false; }
   }
+
+  // ---- Skip pages already known to be hidden ----
+  // Each visit scans past pages where every post is hidden (seen, blocked, photo-only...).
+  // Those stretches are remembered by POST NUMBER (not page number, which shifts as new posts
+  // arrive): "every post from #hi down to #lo was hidden". Later the loader jumps over such a
+  // stretch with a halving search over page numbers (pages are in descending post-number order).
+  // The memory is only used while your filters and the epoch are unchanged; anything odd -> normal scanning.
+  let skipOn = store.get('skipKnownHidden', true);
+  let jumpOk = skipOn && location.pathname === '/' && !location.search && lastPage > 0 && nextPage === 2;
+  const hashStr = str => { let h = 5381; for (const c of str) h = ((h << 5) + h + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
+  const filterSig = () => hashStr(JSON.stringify([[...KINDS.creator.set].sort(), [...KINDS.idol.set].sort(),
+    [...titleWords].sort(), [...titleEnds].sort(), hidePhotos, hideSeen, epoch]));
+  const RUN_KEY = 'hiddenRuns', MINRUN = 3;
+  // hi/lo = post-number range, cnt = how many posts it held (used to guess where it ends)
+  let runs = store.get(RUN_KEY, []).map(x => String(x).split(':')).filter(a => a.length >= 3)
+    .map(([hi, lo, sig, cnt]) => ({ hi: +hi, lo: +lo, sig, cnt: +cnt || 0 })).filter(r => r.hi >= r.lo && r.lo > 0);
+  const saveRuns = () => store.set(RUN_KEY, runs.slice(-30).map(r => `${r.hi}:${r.lo}:${r.sig}:${r.cnt}`));
+  const loadedIds = new Set();
+  let run = null, lastMin = null;   // run = stretch of consecutive all-hidden pages being measured now
+  diag.skipped = 0;
+  function finalizeRun() {
+    if (run && run.pages >= MINRUN && run.sig === filterSig()) {
+      let { hi, lo, cnt } = run; const sig = run.sig, keep = [];
+      for (const r of runs) {
+        if (r.sig !== sig) continue;
+        if (r.lo <= hi && r.hi >= lo) { hi = Math.max(hi, r.hi); lo = Math.min(lo, r.lo); cnt = Math.max(cnt, r.cnt); } else keep.push(r);
+      }
+      runs = keep; runs.push({ hi, lo, sig, cnt });
+      saveRuns();
+    }
+    run = null;
+  }
+  // called for every page of posts that has been added and filtered (ids in page order)
+  function notePage(ids) {
+    ids = ids.filter(n => n > 0);
+    if (!ids.length) { finalizeRun(); return; }
+    const hi = Math.max(...ids), lo = Math.min(...ids), sig = filterSig();
+    ids.forEach(id => loadedIds.add(id));
+    const hasVisible = ids.some(id => {
+      const el = grid.querySelector(`article.post[data-id="${id}"]`);
+      return el && !(el.closest('.item') || el).classList.contains('ifhc-hidden');
+    });
+    lastMin = lastMin == null ? lo : Math.min(lastMin, lo);
+    if (run && run.sig !== sig) run = null;
+    if (!hasVisible) {
+      if (run) { run.lo = Math.min(run.lo, lo); run.hi = Math.max(run.hi, hi); run.pages++; run.cnt += ids.length; } else run = { hi, lo, sig, pages: 1, cnt: ids.length };
+    } else finalizeRun();
+  }
+  const pageIds = items => items.map(i => +(i.querySelector('article.post')?.dataset.id)).filter(n => n > 0);
+  const strictlyDesc = ids => ids.every((v, i) => i === 0 || ids[i - 1] > v);
+  async function tryJump() {
+    if (!jumpOk || lastMin == null) return;
+    const sig = filterSig();
+    const R = runs.find(r => r.sig === sig && r.lo <= lastMin && lastMin <= r.hi);
+    if (!R) return;
+    const bound = Math.min(R.lo, run && run.sig === sig ? run.lo : R.lo);
+    // Which is the first page that reaches below the stretch? (pages are in descending post-number order.)
+    // Guess from the stretch's size, then close in: step outwards, then halve.
+    let broken = false;
+    const below = async n => {   // is page n already below the stretch?
+      const items = await fetchPage(n);
+      if (!items || !items.length) { broken = true; return null; }
+      const ids = pageIds(items);
+      if (!ids.length || !strictlyDesc(ids)) { jumpOk = false; broken = true; return null; }
+      return Math.min(...ids) < bound;
+    };
+    const start = nextPage;
+    let inRange = 0; for (const id of loadedIds) if (id >= R.lo && id <= R.hi) inRange++;
+    let H = lastPage + 1, L = start - 1;                 // H: first page known to be below; L: last known not below
+    let q = R.cnt ? start + Math.floor(Math.max(0, R.cnt - inRange) / 15) : start + 1;
+    q = Math.min(Math.max(q, L + 1), H - 1);
+    let step = 1, dir = 0, halving = false, guard = 0;
+    while (H - L > 1 && guard++ < 40) {
+      const v = await below(q);
+      if (broken) return;
+      if (v) H = q; else L = q;
+      if (H - L <= 1) break;
+      const d = v ? -1 : 1;
+      if (!halving && dir && d !== dir) halving = true;
+      dir = d;
+      q = halving ? (H + L) >> 1 : (v ? H - step : L + step);
+      if (!halving) step *= 2;
+      q = Math.min(Math.max(q, L + 1), H - 1);
+    }
+    if (H - L <= 1 && H > start) {
+      // pages start..H-1 hold only posts already known to be hidden
+      if (run && run.sig === sig) { run.hi = Math.max(run.hi, R.hi); run.lo = Math.min(run.lo, bound); run.pages = Math.max(run.pages, MINRUN); run.cnt = Math.max(run.cnt, R.cnt); }
+      else run = { hi: R.hi, lo: bound, sig, pages: MINRUN, cnt: R.cnt };
+      diag.skipped += H - start;
+      nextPage = H;
+      if (nextPage > lastPage) { done = true; finalizeRun(); }
+    }
+  }
+  addEventListener('pagehide', finalizeRun);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) finalizeRun(); });
 
   // Keep loading until there is PRELOAD_PX of content below the screen. Only one loop
   // runs at a time. Pages made up only of hidden posts don't count toward the burst
@@ -822,6 +927,7 @@
     const note = t => { if (sentinel) sentinel.textContent = t; };
     try {
       while (!done && near() && shown < P().burst && tries++ < P().skip) {
+        if (jumpOk && lastMin != null && runs.length) { note('Skipping pages you have already been through…'); await tryJump(); if (done) break; }
         note(`Loading more posts… (page ${nextPage})`);
         const visible = await loadNext();
         if (visible) { shown++; await new Promise(r => requestAnimationFrame(r)); }
@@ -873,6 +979,7 @@
   }
 
   apply();
+  if (!done) notePage([...grid.querySelectorAll('article.post')].map(a => +a.dataset.id));
   if (restoreRec) restorePlace(restoreRec).then(maybeLoad); else maybeLoad();
   startupMs = performance.now() - T_START;
   // Re-apply filters when posts are added to the page
