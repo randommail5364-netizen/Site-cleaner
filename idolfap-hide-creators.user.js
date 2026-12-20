@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.22
+// @version      1.23
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.22';
+  const VERSION = '1.23';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -96,6 +96,14 @@
     let i = title.indexOf(w);
     while (i !== -1) { if (i === 0 || !/[\p{L}\p{N}]/u.test(title[i - 1])) return true; i = title.indexOf(w, i + 1); }
   } return false; };
+  // Titles shaped like "Name - nude": hidden when the part after the dash is exactly one of these.
+  const normEnd = t => String(t).toLowerCase().replace(/\s+/g, ' ').trim();
+  let titleEnds = new Set(store.get('blockedTitleEnds', ['nude', 'shows tits']).map(normEnd).filter(Boolean));
+  const saveEnds = () => store.set('blockedTitleEnds', [...titleEnds]);
+  const endHit = title => {
+    const m = title.match(/^.+?\s[-\u2013\u2014]\s+(.+)$/);
+    return !!m && titleEnds.has(normEnd(m[1]));
+  };
   let hidePhotos = store.get('hidePhotos', true);
   let hideSeen = store.get('hideSeen', true);
   // video prefetch: 'off' | 'wifi' (only when the browser says it's on Wi-Fi) | 'always'
@@ -277,7 +285,7 @@
         const d = describe(a);
         if (d && d.slug) tags.push({ a, d });
       }
-      const title = (post.querySelector('.post-details-left')?.textContent || '').toLowerCase();
+      const title = (post.querySelector('.post-details-left')?.textContent || '').toLowerCase().replace(/\s+/g, ' ').trim();
       p = { tags, title, hasVideo: !!post.querySelector('.post-details-set .icon-video') };
       parsedCache.set(post, p);
     }
@@ -288,6 +296,7 @@
     const { tags, title, hasVideo } = parsed(post);
     let hide = false;
     if (titleWords.size && titleHit(title)) hide = true;
+    if (titleEnds.size && endHit(title)) hide = true;
     const idols = [];
     for (const { a, d } of tags) {
       const blocked = isBlocked(d);
@@ -575,6 +584,10 @@
     const n = prompt('Posts with these words in the title are hidden (comma separated).\nA word also matches longer words that start with it ("dance" hides "dances"), but not "abundance".', [...titleWords].join(', '));
     if (n !== null) { titleWords = new Set(n.split(',').map(w => w.toLowerCase().trim()).filter(Boolean)); saveWords(); refilter(); }
   });
+  GM_registerMenuCommand('Hidden "Name - ___" titles (nude, shows tits)…', () => {
+    const n = prompt('Hide posts titled like "Name - nude". Words after the dash, comma separated (must match the whole ending):', [...titleEnds].join(', '));
+    if (n !== null) { titleEnds = new Set(n.split(',').map(normEnd).filter(Boolean)); saveEnds(); refilter(); }
+  });
   GM_registerMenuCommand('Toggle hiding photo-only posts', () => {
     hidePhotos = !hidePhotos; store.set('hidePhotos', hidePhotos);
     alert('Photo-only posts are now ' + (hidePhotos ? 'HIDDEN' : 'SHOWN'));
@@ -594,7 +607,7 @@
       resetting = true; seenStored.clear(); seenBefore.clear(); saveSeen(); location.reload();
     }
   });
-  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts', 'blockedWords'];
+  const SETTING_KEYS = ['blockedCreators', 'blockedIdols', 'seenIds', 'hidePhotos', 'hideSeen', 'idolGroups', 'prefetchMode', 'hiddenPosts', 'blockedWords', 'blockedTitleEnds'];
   GM_registerMenuCommand('Export settings (backup)…', () => {
     const data = {};
     for (const k of SETTING_KEYS) data[k] = store.get(k, null);
