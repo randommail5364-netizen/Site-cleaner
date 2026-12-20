@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.26
+// @version      1.27
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.26';
+  const VERSION = '1.27';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -661,8 +661,8 @@
   }
 
   // ---- Infinite scroll: append following pages to this one ----
-  const MAX_PER_BURST = 6;    // pages fetched in a row before waiting for more scrolling
-  const MAX_SKIP = 40;        // max all-hidden pages skipped in one go (kept low so the site isn't hammered)
+  const MAX_PER_BURST = 10;   // pages fetched in a row before waiting for more scrolling
+  const MAX_SKIP = 300;       // max all-hidden pages skipped in one go
   const PRELOAD_PX = 1500;    // start loading this far before the bottom
   const grid = document.querySelector('main .grid');
   const activeLink = document.querySelector('.pagination .page-item.active .page-link');
@@ -676,17 +676,12 @@
   let sentinel, failures = 0;
 
   // Pages are fetched a few ahead in parallel, but always added in order.
-  const PREFETCH = 1;
-  const PAGE_GAP_MS = 350;   // minimum pause between requests to the site
-  let nextSlot = 0;
+  const PREFETCH = 3;
   const inflight = new Map();   // page number -> Promise of its .item elements (or null on error)
   function fetchPage(n) {
     if (!inflight.has(n)) {
       const tFetch = performance.now();
-      // queue requests so they leave at least PAGE_GAP_MS apart
-      const slot = Math.max(performance.now(), nextSlot); nextSlot = slot + PAGE_GAP_MS;
-      inflight.set(n, new Promise(r => setTimeout(r, slot - performance.now()))
-        .then(() => fetch(pageUrl(n), { credentials: 'same-origin' }))
+      inflight.set(n, fetch(pageUrl(n), { credentials: 'same-origin' })
         .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
         .then(t => { diag.pages.push(performance.now() - tFetch); return [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')]; })
         .catch(e => { console.warn('[IdolFap] load failed', e); return null; }));
@@ -770,7 +765,7 @@
   }
   async function restorePlace(rec) {
     running = true;
-    try { for (let g = 0; !done && nextPage < rec.next && g < 15; g++) await loadNext(); }
+    try { for (let g = 0; !done && nextPage < rec.next && g < MAX_SKIP; g++) await loadNext(); }
     finally { running = false; }
     try { history.scrollRestoration = 'manual'; } catch (e) {}
     for (let i = 0; i < 12; i++) {
