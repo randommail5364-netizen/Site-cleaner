@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.24
+// @version      1.25
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.24';
+  const VERSION = '1.25';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -98,11 +98,14 @@
   } return false; };
   // Titles shaped like "Name - nude": hidden when the part after the dash is exactly one of these.
   const normEnd = t => String(t).toLowerCase().replace(/\s+/g, ' ').trim();
-  let titleEnds = new Set(store.get('blockedTitleEnds', ['nude', 'shows tits']).map(normEnd).filter(Boolean));
+  let titleEnds = new Set(store.get('blockedTitleEnds', ['nude', 'shows tits', 'public nude']).map(normEnd).filter(Boolean));
   const saveEnds = () => store.set('blockedTitleEnds', [...titleEnds]);
   const endHit = title => {
     const m = title.match(/^.+?\s[-\u2013\u2014]\s+(.+)$/);
-    return !!m && titleEnds.has(normEnd(m[1]));
+    if (m && titleEnds.has(normEnd(m[1]))) return true;
+    // multi-word endings ("public nude") also match without the dash: "Name public nude"
+    for (const e of titleEnds) if (e.includes(' ') && title.length > e.length + 1 && title.endsWith(' ' + e)) return true;
+    return false;
   };
   let hidePhotos = store.get('hidePhotos', true);
   let hideSeen = store.get('hideSeen', true);
