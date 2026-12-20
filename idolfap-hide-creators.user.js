@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.36
+// @version      1.37
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.36';
+  const VERSION = '1.37';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -118,8 +118,8 @@
     gentle: { label: 'Gentle',      burst: 6,  skip: 40,  ahead: 1, gap: 350,  restore: 15,  pause: 800,  prefetch: true },
     slow:   { label: 'Very gentle', burst: 3,  skip: 12,  ahead: 0, gap: 1500, restore: 6,   pause: 2500, prefetch: false },
   };
-  let speed = store.get('loadSpeed', 'gentle');
-  if (!SPEEDS[speed]) speed = 'gentle';
+  let speed = store.get('loadSpeed', 'slow');
+  if (!SPEEDS[speed]) speed = 'slow';
   const P = () => SPEEDS[speed];
   // "epoch" goes up whenever something is UN-hidden (undo, unhide, reset). The skip-ahead memory
   // (see "Skip pages already known to be hidden") is only trusted for the same epoch.
@@ -641,7 +641,7 @@
       `Loading speed: ${P().label}${siteBlocked ? ' (site is refusing requests)' : ''}\nPhoto-only posts hidden: ${hidePhotos}\nSeen posts hidden: ${hideSeen}\nVideo prefetch: ${prefetchMode} (connection: ${connectionLabel()}, ${touchDevice ? 'touch' : 'mouse'} device, ${allowPrefetch() ? 'active' : 'not active now'})`);
   });
   GM_registerMenuCommand('Loading speed: cycle Very gentle / Normal / Gentle', () => {
-    speed = { slow: 'normal', normal: 'gentle', gentle: 'slow' }[speed] || 'gentle';
+    speed = { slow: 'normal', normal: 'gentle', gentle: 'slow' }[speed] || 'slow';
     store.set('loadSpeed', speed);
     alert(`Loading speed: ${P().label.toUpperCase()}\n\nVery gentle = fewest requests (slowest scrolling, no video prefetch)\nGentle = in between\nNormal = fastest, most requests\n\nFully applies after you reload the page.`);
   });
