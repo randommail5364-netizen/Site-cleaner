@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.30
+// @version      1.31
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -19,7 +19,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '1.30';
+  const VERSION = '1.31';
   const T_START = performance.now();   // for the speed report
 
   // ---- Warn if another copy of this script is installed ----
@@ -399,7 +399,7 @@
       // the video file's address is on the post page (it can't be reliably guessed from the card)
       noteRequest();
       const html = await (await fetch(`/post/${postId}/`, { credentials: 'same-origin' })).text();
-      if (/please try later/i.test(html) && !/<video/i.test(html)) { siteBlocked = true; recordBlock('prefetch'); return; }
+      if (/sorry\.?\s*please try later/i.test(html) && !/<video/i.test(html)) { siteBlocked = true; recordBlock('prefetch'); return; }
       const m = html.match(/<video[\s\S]*?<source[^>]*\ssrc="([^"]+\.mp4[^"]*)"/i);
       if (!m) return;
       const ctl = new AbortController();
@@ -584,7 +584,8 @@
     } catch (e) {}
   }
   // is this very page the site's error page?
-  if (!document.querySelector('main .grid, article.post') && /please try later/i.test(document.body?.innerText || '')) recordBlock('page');
+  { const bt = document.body?.innerText || '';
+    if (!document.querySelector('.grid, article.post, video, .post-body, img.lazy') && /sorry\.?\s*please try later/i.test(bt) && bt.length < 1500) recordBlock('page'); }
 
   const diagText = () => {
     const log = diagRead();
@@ -766,7 +767,7 @@
         .then(t => {
           diag.pages.push(performance.now() - tFetch);
           const items = [...new DOMParser().parseFromString(t, 'text/html').querySelectorAll('main .grid > .item')];
-          if (!items.length && /please try later/i.test(t)) {
+          if (!items.length && /sorry\.?\s*please try later/i.test(t)) {
             siteBlocked = true; done = true; recordBlock('scroll');
             toast('The site is refusing requests right now. Loading is paused. Try again later.', () => {});
           }

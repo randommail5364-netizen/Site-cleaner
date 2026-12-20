@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap Diagnostics
 // @namespace    local.idolfap.diagnostics
-// @version      1.0
+// @version      1.1
 // @description  Logs how idolfap.com loads and when it shows "Sorry. Please try later". Changes nothing on the page and makes no requests of its own.
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -28,8 +28,12 @@
   const stamp = d => `${d.getMonth() + 1}-${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   let hiddenSeen = document.hidden, lagMax = 0;
 
-  const isBlock = () => !document.querySelector('main .grid, article.post, video') &&
-    /please try later/i.test(document.body ? document.body.innerText : '');
+  // The site's real error page says "Sorry. Please try later" on an otherwise empty page.
+  // (The site's own pop-up for a failed background request says "Request error: Please try later."
+  // - that is NOT a block, so it is only noted.)
+  const bodyText = () => (document.body ? document.body.innerText : '') || '';
+  const hasContent = () => !!document.querySelector('.grid, article.post, video, .post-body, img.lazy');
+  const isBlock = () => !hasContent() && /sorry\.?\s*please try later/i.test(bodyText()) && bodyText().length < 1500;
 
   function entry() {
     const nav = performance.getEntriesByType('navigation')[0];
@@ -46,6 +50,7 @@
       t: [
         stamp(new Date(now)),
         isBlock() ? '*** BLOCKED ***' : 'ok',
+        `content=${hasContent() ? 1 : 0} text=${bodyText().length}${/try later/i.test(bodyText()) && !isBlock() ? ' notice="' + (bodyText().match(/.{0,25}try later.{0,5}/i) || [''])[0].replace(/\s+/g, ' ') + '"' : ''}`,
         `${kind} ${p.slice(0, 28)}`,
         `status=${nav && nav.responseStatus != null ? nav.responseStatus || '?' : '?'}`,
         `nav=${nav ? nav.type : '?'}`,
@@ -79,7 +84,7 @@
   const text = () => {
     const log = read();
     const blocks = log.filter(e => e.t.includes('BLOCKED')).length;
-    return `IdolFap Diagnostics v1.0 | ${log.length} page loads, ${blocks} blocked | cores=${navigator.hardwareConcurrency || '?'} | ` +
+    return `IdolFap Diagnostics v1.1 | ${log.length} page loads, ${blocks} blocked | cores=${navigator.hardwareConcurrency || '?'} | ` +
       navigator.userAgent.replace(/^Mozilla\/5.0 /, '').slice(0, 90) + '\n' +
       'This script makes no requests. bg=1: tab was in the background. status=? means the browser did not report one.\n' +
       log.map(e => e.t).join('\n');
