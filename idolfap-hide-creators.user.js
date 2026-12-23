@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IdolFap - Hide Creators
 // @namespace    local.idolfap.hidecreators
-// @version      1.37
+// @version      1.38
 // @description  Hide posts by creators and idols you choose, skip posts you already opened, and load more posts as you scroll on idolfap.com
 // @match        https://idolfap.com/*
 // @match        https://*.idolfap.com/*
@@ -495,7 +495,7 @@
   // Menu: "Diagnostics: copy log" puts the lines on the clipboard so you can paste them to Claude.
   const DIAG_KEY = 'perfLog', DIAG_MAX = 40;
   let diagOn = store.get('diagOn', true);
-  const diag = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), pages: [], lagMax: 0, vid: null, hiddenSeen: document.hidden, saved: false, base: null };
+  const diag = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), pages: [], trace: [], cachedPages: new Set(), lagMax: 0, vid: null, hiddenSeen: document.hidden, saved: false, base: null };
   const diagRead = () => { try { const v = GM_getValue(DIAG_KEY); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
   function diagLine() {
     const nav = performance.getEntriesByType('navigation')[0];
@@ -522,6 +522,7 @@
       `req=${res.length}/${r(kb)}KB`,
       `vid=${vids.length}/${r(vids.reduce((a, q) => a + (q.transferSize || 0) / 1024, 0))}KB` + (diag.vid != null ? ` frame=${r(diag.vid)}` : ''),
       `scrollpages=${pg}${diag.cached ? '+' + diag.cached + 'cached' : ''} skipped=${diag.skipped || 0}`,
+      `trace=${diag.trace.length > 60 ? diag.trace.slice(0, 20).join(' ') + ' … ' + diag.trace.slice(-40).join(' ') : diag.trace.join(' ') || '-'}`,
       `net=${c.type || c.effectiveType || '?'}/${c.downlink || '?'}Mbps/rtt${c.rtt ?? '?'}${c.saveData ? '/saver' : ''}`,
       `pf=${prefetchMode}`,
     ].join(' ');
@@ -766,7 +767,7 @@
   function fetchPage(n) {
     if (!inflight.has(n)) {
       const cached = cacheGet(pageUrl(n));
-      if (cached) { diag.cached = (diag.cached || 0) + 1; inflight.set(n, Promise.resolve(cached)); return inflight.get(n); }
+      if (cached) { diag.cached = (diag.cached || 0) + 1; diag.cachedPages.add(n); inflight.set(n, Promise.resolve(cached)); return inflight.get(n); }
       const tFetch = performance.now();
       // requests leave at least P().gap ms apart
       const slot = Math.max(performance.now(), nextSlot); nextSlot = slot + P().gap;
@@ -808,6 +809,7 @@
         grid.appendChild(node);
         added.push(node);
       }
+      diag.trace.push(`${n}${diag.cachedPages.has(n) ? 'c' : 'n'}@${Math.round(performance.now() - T_START)}`);
       nextPage++;
       if (lastPage && nextPage > lastPage) done = true;
       apply();   // filter first, so hidden posts never load their thumbnails
@@ -908,6 +910,7 @@
       if (run && run.sig === sig) { run.hi = Math.max(run.hi, R.hi); run.lo = Math.min(run.lo, bound); run.pages = Math.max(run.pages, MINRUN); run.cnt = Math.max(run.cnt, R.cnt); }
       else run = { hi: R.hi, lo: bound, sig, pages: MINRUN, cnt: R.cnt };
       diag.skipped += H - start;
+      diag.trace.push(`JUMP${start}>${H}@${Math.round(performance.now() - T_START)}`);
       nextPage = H;
       if (nextPage > lastPage) { done = true; finalizeRun(); }
     }
